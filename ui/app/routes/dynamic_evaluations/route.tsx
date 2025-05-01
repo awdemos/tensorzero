@@ -8,7 +8,7 @@ import {
 } from "~/components/layout/PageLayout";
 import {
   getDynamicEvaluationRuns,
-  countTotalDynamicEvaluationRuns,
+  countDynamicEvaluationRuns,
 } from "~/utils/clickhouse/dynamic_evaluations.server";
 import DynamicEvaluationRunsTable from "./DynamicEvaluationRunsTable";
 
@@ -17,24 +17,24 @@ export async function loader({ request }: Route.LoaderArgs) {
   const searchParams = new URLSearchParams(url.search);
   const offset = parseInt(searchParams.get("offset") || "0");
   const pageSize = parseInt(searchParams.get("pageSize") || "15");
-  const [evaluationRuns, count] = await Promise.all([
+  const [dynamicEvaluationRuns, count] = await Promise.all([
     getDynamicEvaluationRuns(pageSize, offset),
-    countTotalDynamicEvaluationRuns(),
+    countDynamicEvaluationRuns(),
   ]);
 
   return {
-    evaluationRuns,
+    dynamicEvaluationRuns,
     count,
     offset,
     pageSize,
   };
 }
 
-export default function DynamicEvaluationRunsPage({
+export default function EvaluationSummaryPage({
   loaderData,
 }: Route.ComponentProps) {
   const navigate = useNavigate();
-  const { evaluationRuns, count, offset, pageSize } = loaderData;
+  const { dynamicEvaluationRuns, count, offset, pageSize } = loaderData;
 
   const handleNextPage = () => {
     const searchParams = new URLSearchParams(window.location.search);
@@ -51,7 +51,9 @@ export default function DynamicEvaluationRunsPage({
     <PageLayout>
       <PageHeader heading="Evaluation Runs" count={count} />
       <SectionLayout>
-        <DynamicEvaluationRunsTable dynamicEvaluationRuns={evaluationRuns} />
+        <DynamicEvaluationRunsTable
+          dynamicEvaluationRuns={dynamicEvaluationRuns}
+        />
         <PageButtons
           onPreviousPage={handlePreviousPage}
           onNextPage={handleNextPage}
