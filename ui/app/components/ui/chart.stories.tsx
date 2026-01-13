@@ -1,39 +1,24 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { ChartAsyncErrorState } from "./chart";
+import { BarChartSkeleton } from "./chart";
 
 const meta = {
-  title: "DS/ChartAsyncErrorState",
-  component: ChartAsyncErrorState,
+  title: "Data Visualization/BarChartSkeleton",
+  component: BarChartSkeleton,
   parameters: {
-    layout: "centered",
+    layout: "padded",
   },
   decorators: [
     (Story) => (
-      <div className="w-[600px]">
+      <div className="w-full max-w-4xl">
         <Story />
       </div>
     ),
   ],
-} satisfies Meta<typeof ChartAsyncErrorState>;
+} satisfies Meta<typeof BarChartSkeleton>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {
-  args: {
-    defaultMessage: "Failed to load chart data",
-  },
-};
-
-export const CustomMessage: Story = {
-  args: {
-    defaultMessage: "Connection timeout while fetching latency metrics",
-  },
-};
-
-export const LongMessage: Story = {
-  args: {
-    defaultMessage:
-      "Unable to connect to ClickHouse database. Please check that the database is running and accessible.",
-  },
+  name: "Loading State",
 };
