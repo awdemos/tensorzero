@@ -2,6 +2,12 @@ name: Build Provider Proxy Container
 
 on:
   workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to check out and tag. Falls back to github.sha if not provided."
+        required: false
+        type: string
+        default: ""
     secrets:
       DOCKERHUB_USERNAME:
         required: true
@@ -17,10 +23,14 @@ jobs:
       contents: read
       # Permission to fetch GitHub OIDC token authentication
       id-token: write
+    env:
+      EFFECTIVE_REF: ${{ inputs.ref || github.sha }}
 
     steps:
       - name: Check out the repo
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       - name: Login to DockerHub
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
@@ -43,10 +53,10 @@ jobs:
 
       - name: Build `provider-proxy` container
         run: |
-          docker buildx build --build-arg BUILDKIT_CONTEXT_KEEP_GIT_DIR=1 -f provider-proxy/Dockerfile --target provider-proxy . -t tensorzero/provider-proxy:sha-${{ github.sha }}
+          docker buildx build --build-arg BUILDKIT_CONTEXT_KEEP_GIT_DIR=1 -f provider-proxy/Dockerfile --target provider-proxy . -t tensorzero/provider-proxy:sha-${{ env.EFFECTIVE_REF }}
 
       - name: Save `provider-proxy` container
-        run: docker save tensorzero/provider-proxy:sha-${{ github.sha }} > provider-proxy-container.tar
+        run: docker save tensorzero/provider-proxy:sha-${{ env.EFFECTIVE_REF }} > provider-proxy-container.tar
 
       - name: Upload `provider-proxy` container as an artifact
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
@@ -58,4 +68,4 @@ jobs:
           overwrite: false
 
       - name: Push `provider-proxy` container to DockerHub
-        run: docker push tensorzero/provider-proxy:sha-${{ github.sha }}
+        run: docker push tensorzero/provider-proxy:sha-${{ env.EFFECTIVE_REF }}
