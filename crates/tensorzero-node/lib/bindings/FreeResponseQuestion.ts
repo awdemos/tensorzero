@@ -7,5 +7,5 @@ export type FreeResponseQuestion = {
   /**
    * Pre-filled text shown in the input. The user can edit or submit as-is.
    */
-  default_value?: string | null;
+  default_value?: string;
 };
