@@ -29,7 +29,7 @@ use sqlx::PgPool;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tensorzero_derive::TensorZeroDeserialize;
 use tensorzero_stored_config::{
     StoredFileRef, StoredMetricConfig, StoredMetricLevel, StoredMetricOptimize, StoredMetricType,
@@ -66,6 +66,7 @@ use crate::model_table::{CowNoClone, ProviderTypeDefaultCredentials, ShorthandMo
 use crate::optimization::{
     OptimizerInfo, UninitializedOptimizerConfig, UninitializedOptimizerInfo,
 };
+use crate::pii::{PiiRedactionConfig, PiiRedactor};
 use crate::tool::{StaticToolConfig, ToolChoice, create_json_mode_tool_call_config};
 use crate::variant::best_of_n_sampling::UninitializedBestOfNSamplingConfig;
 use crate::variant::chain_of_thought::UninitializedChainOfThoughtConfig;
@@ -2536,6 +2537,7 @@ pub struct UninitializedFunctionConfigChat {
     pub experimentation: Option<UninitializedExperimentationConfigWithNamespaces>,
     #[serde(default)]
     pub evaluators: HashMap<String, UninitializedEvaluatorConfig>,
+    pub pii_redaction: Option<PiiRedactionConfig>,
 }
 
 #[serde_with::skip_serializing_none]
@@ -2553,6 +2555,7 @@ pub struct UninitializedFunctionConfigJson {
     pub experimentation: Option<UninitializedExperimentationConfigWithNamespaces>,
     #[serde(default)]
     pub evaluators: HashMap<String, UninitializedEvaluatorConfig>,
+    pub pii_redaction: Option<PiiRedactionConfig>,
 }
 
 /// Holds all of the schemas used by a chat completion function.
@@ -2767,6 +2770,21 @@ fn load_function_evaluators(
     })
 }
 
+fn build_pii_redactor(
+    function_name: &str,
+    pii_redaction: Option<&PiiRedactionConfig>,
+) -> Result<Option<PiiRedactor>, Error> {
+    pii_redaction
+        .map(|config| {
+            config.build().map_err(|e| {
+                Error::new(ErrorDetails::Config {
+                    message: format!("Invalid `pii_redaction` for function `{function_name}`: {e}"),
+                })
+            })
+        })
+        .transpose()
+}
+
 impl UninitializedFunctionConfig {
     pub fn load(
         self,
@@ -2833,6 +2851,8 @@ impl UninitializedFunctionConfig {
                     generated_functions: evaluator_functions,
                     generated_metrics: evaluator_metrics,
                 } = load_function_evaluators(function_name, params.evaluators)?;
+                let pii_redactor =
+                    build_pii_redactor(function_name, params.pii_redaction.as_ref())?;
                 Ok(LoadedFunctionConfig {
                     function_config: FunctionConfig::Chat(FunctionConfigChat {
                         variants,
@@ -2844,6 +2864,8 @@ impl UninitializedFunctionConfig {
                         all_explicit_templates_names: all_template_names,
                         experimentation,
                         evaluators: loaded_evaluators,
+                        pii_redaction: params.pii_redaction,
+                        pii_redactor: OnceLock::from(pii_redactor),
                     }),
                     evaluator_functions,
                     evaluator_metrics,
@@ -2940,6 +2962,8 @@ impl UninitializedFunctionConfig {
                     generated_functions: evaluator_functions,
                     generated_metrics: evaluator_metrics,
                 } = load_function_evaluators(function_name, params.evaluators)?;
+                let pii_redactor =
+                    build_pii_redactor(function_name, params.pii_redaction.as_ref())?;
                 Ok(LoadedFunctionConfig {
                     function_config: FunctionConfig::Json(FunctionConfigJson {
                         variants,
@@ -2950,6 +2974,8 @@ impl UninitializedFunctionConfig {
                         all_explicit_template_names: all_template_names,
                         experimentation,
                         evaluators: loaded_evaluators,
+                        pii_redaction: params.pii_redaction,
+                        pii_redactor: OnceLock::from(pii_redactor),
                     }),
                     evaluator_functions,
                     evaluator_metrics,

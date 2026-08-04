@@ -1109,6 +1109,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
         let usage1 = Usage {
             input_tokens: Some(10),
@@ -1476,6 +1479,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
         let usage1 = Usage {
             input_tokens: Some(10),
@@ -1617,6 +1623,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
         let usage1 = Usage {
             input_tokens: Some(10),

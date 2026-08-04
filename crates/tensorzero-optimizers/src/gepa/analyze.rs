@@ -555,6 +555,9 @@ mod tests {
             experimentation:
                 tensorzero_core::experimentation::ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })
     }
 
@@ -607,6 +610,9 @@ mod tests {
             experimentation:
                 tensorzero_core::experimentation::ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })
     }
 

@@ -257,6 +257,13 @@ impl ListInferencesParams<'_> {
         if self.pagination.is_none() {
             return Ok(());
         };
+
+        if self.offset != 0 {
+            return Err(Error::new(ErrorDetails::InvalidRequest {
+                message: "OFFSET is not supported when using before/after pagination".to_string(),
+            }));
+        }
+
         let Some(order_by) = self.order_by else {
             return Ok(());
         };
@@ -280,12 +287,6 @@ impl ListInferencesParams<'_> {
                     }));
                 }
             }
-        }
-
-        if self.offset != 0 {
-            return Err(Error::new(ErrorDetails::InvalidRequest {
-                message: "OFFSET is not supported when using before/after pagination".to_string(),
-            }));
         }
 
         Ok(())
@@ -560,4 +561,35 @@ pub trait InferenceQueries {
     async fn list_functions_with_inference_count(
         &self,
     ) -> Result<Vec<FunctionInferenceCount>, Error>;
+}
+
+#[cfg(test)]
+mod tests {
+    use googletest::prelude::*;
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[gtest]
+    fn test_validate_pagination_rejects_offset_without_order_by() {
+        let params = ListInferencesParams {
+            pagination: Some(PaginationParams::Before { id: Uuid::now_v7() }),
+            offset: 10,
+            ..Default::default()
+        };
+        expect_that!(
+            params.validate_pagination().is_err(),
+            eq(true),
+            "offset combined with before/after pagination must be rejected even without order_by"
+        );
+    }
+
+    #[gtest]
+    fn test_validate_pagination_allows_cursor_without_offset() {
+        let params = ListInferencesParams {
+            pagination: Some(PaginationParams::After { id: Uuid::now_v7() }),
+            ..Default::default()
+        };
+        expect_that!(params.validate_pagination().is_ok(), eq(true));
+    }
 }

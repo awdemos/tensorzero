@@ -16,6 +16,24 @@ pub enum StoredFunctionConfig {
     Json(StoredJsonFunctionConfig),
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredPiiRedactionTarget {
+    Upstream,
+    #[default]
+    Storage,
+    Both,
+}
+
+#[serde_with::skip_serializing_none]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct StoredPiiRedactionConfig {
+    #[serde(default)]
+    pub apply_to: StoredPiiRedactionTarget,
+    #[serde(default)]
+    pub patterns: Vec<String>,
+}
+
 #[serde_with::skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredChatFunctionConfig {
@@ -30,6 +48,7 @@ pub struct StoredChatFunctionConfig {
     pub description: Option<String>,
     pub experimentation: Option<StoredExperimentationConfigWithNamespaces>,
     pub evaluators: Option<BTreeMap<String, StoredEvaluatorConfig>>,
+    pub pii_redaction: Option<StoredPiiRedactionConfig>,
 }
 
 #[serde_with::skip_serializing_none]
@@ -44,6 +63,7 @@ pub struct StoredJsonFunctionConfig {
     pub description: Option<String>,
     pub experimentation: Option<StoredExperimentationConfigWithNamespaces>,
     pub evaluators: Option<BTreeMap<String, StoredEvaluatorConfig>>,
+    pub pii_redaction: Option<StoredPiiRedactionConfig>,
 }
 
 // --- ToolChoice ---

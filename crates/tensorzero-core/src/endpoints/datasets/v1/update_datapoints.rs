@@ -310,7 +310,11 @@ async fn prepare_json_update(
                 message: format!("Failed to serialize output_schema: {e}"),
             })
         })?;
-        let validated_schema = JSONSchema::parse_from_str(&schema_str)?;
+        let validated_schema = JSONSchema::parse_from_str(&schema_str).map_err(|e| {
+            Error::new(ErrorDetails::DynamicJsonSchema {
+                message: format!("Invalid output_schema: {e}"),
+            })
+        })?;
         // Ensure the schema is valid by forcing compilation
         validated_schema.ensure_valid().await?;
         updated_datapoint.output_schema = new_output_schema;
@@ -571,6 +575,9 @@ mod tests {
                 experimentation: ExperimentationConfigWithNamespaces::default(),
                 all_explicit_templates_names: HashSet::new(),
                 evaluators: HashMap::new(),
+
+                pii_redaction: None,
+                pii_redactor: std::sync::OnceLock::new(),
             });
 
             // Create fetch context with NO actual object storage info.
@@ -649,6 +656,9 @@ mod tests {
                 experimentation: ExperimentationConfigWithNamespaces::default(),
                 all_explicit_templates_names: HashSet::new(),
                 evaluators: HashMap::new(),
+
+                pii_redaction: None,
+                pii_redactor: std::sync::OnceLock::new(),
             });
 
             // Create fetch context with disabled storage
@@ -809,6 +819,9 @@ mod tests {
                     experimentation: ExperimentationConfigWithNamespaces::default(),
                     all_explicit_templates_names: HashSet::new(),
                     evaluators: HashMap::new(),
+
+                    pii_redaction: None,
+                    pii_redactor: std::sync::OnceLock::new(),
                 })),
             );
 
@@ -830,6 +843,9 @@ mod tests {
                     experimentation: ExperimentationConfigWithNamespaces::default(),
                     all_explicit_template_names: HashSet::new(),
                     evaluators: HashMap::new(),
+
+                    pii_redaction: None,
+                    pii_redactor: std::sync::OnceLock::new(),
                 })),
             );
 

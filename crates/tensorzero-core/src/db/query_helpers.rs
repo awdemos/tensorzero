@@ -24,6 +24,24 @@ pub fn json_double_escape_string_without_quotes(s: &str) -> Result<String, Error
     json_escape_string_without_quotes(&json_escaped)
 }
 
+/// Escapes `%`, `_`, and `\` in a string so that it can be used as a literal
+/// pattern with `LIKE`/`ILIKE` (when combined with `ESCAPE '\'`).
+pub fn escape_like_pattern(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// Builds an `ILIKE` pattern for the experimental input/output search.
+///
+/// The query text is JSON-escaped to match how values are serialized, then
+/// `LIKE`/`ILIKE` metacharacters are escaped so the search is a literal
+/// substring match.
+pub fn build_search_like_pattern(query: &str) -> Result<String, Error> {
+    let json_escaped = json_double_escape_string_without_quotes(query)?;
+    Ok(format!("%{}%", escape_like_pattern(&json_escaped)))
+}
+
 /// Converts a UUIDv7 to a DateTime<Utc> by extracting its embedded timestamp.
 pub fn uuid_to_datetime(uuid: Uuid) -> Result<DateTime<Utc>, Error> {
     let timestamp = uuid.get_timestamp().ok_or_else(|| {
@@ -81,6 +99,26 @@ mod tests {
         assert_eq!(
             json_double_escape_string_without_quotes(r#""test""#).unwrap(),
             r#"\\\"test\\\""#.to_string()
+        );
+    }
+
+    #[test]
+    fn test_escape_like_pattern() {
+        assert_eq!(escape_like_pattern("hello"), "hello");
+        assert_eq!(escape_like_pattern("50%"), r"50\%");
+        assert_eq!(escape_like_pattern("_underscore_"), r"\_underscore\_");
+        assert_eq!(escape_like_pattern(r"a\b"), r"a\\b");
+    }
+
+    #[test]
+    fn test_build_search_like_pattern() {
+        assert_eq!(
+            build_search_like_pattern("hello").unwrap(),
+            "%hello%".to_string()
+        );
+        assert_eq!(
+            build_search_like_pattern("50%").unwrap(),
+            r"%50\%%".to_string()
         );
     }
 }

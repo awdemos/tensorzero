@@ -15,7 +15,8 @@ use tensorzero_stored_config::{
     StoredLLMJudgeChatCompletionVariantConfig, StoredLLMJudgeConfig,
     StoredLLMJudgeDiclVariantConfig, StoredLLMJudgeMixtureOfNVariantConfig,
     StoredLLMJudgeVariantConfig, StoredLLMJudgeVariantInfo, StoredMixtureOfNVariantConfig,
-    StoredToolConfig, StoredVariantConfig, StoredVariantVersionConfig,
+    StoredPiiRedactionConfig, StoredPiiRedactionTarget, StoredToolConfig, StoredVariantConfig,
+    StoredVariantVersionConfig,
 };
 use uuid::Uuid;
 
@@ -36,6 +37,7 @@ use crate::evaluations::{
 };
 use crate::inference::types::extra_body::ExtraBodyConfig;
 use crate::inference::types::extra_headers::ExtraHeadersConfig;
+use crate::pii::{PiiRedactionConfig, PiiRedactionTarget};
 use crate::tool::ToolChoice;
 use crate::utils::retries::RetryConfig;
 use crate::variant::best_of_n_sampling::{
@@ -607,6 +609,19 @@ fn resolve_evaluators(
         .collect()
 }
 
+fn stored_pii_redaction_config_into_core(
+    stored: Option<StoredPiiRedactionConfig>,
+) -> Option<PiiRedactionConfig> {
+    stored.map(|config| PiiRedactionConfig {
+        apply_to: match config.apply_to {
+            StoredPiiRedactionTarget::Upstream => PiiRedactionTarget::Upstream,
+            StoredPiiRedactionTarget::Storage => PiiRedactionTarget::Storage,
+            StoredPiiRedactionTarget::Both => PiiRedactionTarget::Both,
+        },
+        patterns: config.patterns,
+    })
+}
+
 fn rehydrate_chat_function(
     stored: tensorzero_stored_config::StoredChatFunctionConfig,
     variant_rows: &HashMap<Uuid, (String, StoredVariantVersionConfig)>,
@@ -624,6 +639,7 @@ fn rehydrate_chat_function(
         description,
         experimentation,
         evaluators,
+        pii_redaction,
     } = stored;
 
     let (resolved_variants, variant_errors) = resolve_variants(variants, variant_rows, files);
@@ -648,6 +664,7 @@ fn rehydrate_chat_function(
             description,
             experimentation: experimentation.map(Into::into),
             evaluators: resolve_evaluators(evaluators, files)?,
+            pii_redaction: stored_pii_redaction_config_into_core(pii_redaction),
         },
         variant_errors,
     ))
@@ -668,6 +685,7 @@ fn rehydrate_json_function(
         description,
         experimentation,
         evaluators,
+        pii_redaction,
     } = stored;
 
     let (resolved_variants, variant_errors) = resolve_variants(variants, variant_rows, files);
@@ -690,6 +708,7 @@ fn rehydrate_json_function(
             description,
             experimentation: experimentation.map(Into::into),
             evaluators: resolve_evaluators(evaluators, files)?,
+            pii_redaction: stored_pii_redaction_config_into_core(pii_redaction),
         },
         variant_errors,
     ))
@@ -900,6 +919,7 @@ mod tests {
             description: None,
             experimentation: None,
             evaluators: None,
+            pii_redaction: None,
         });
 
         let (config, variant_errors) = rehydrate_function(stored, &HashMap::new(), &FileMap::new())
@@ -1212,6 +1232,7 @@ mod tests {
             description: Some("a json function".to_string()),
             experimentation: None,
             evaluators: None,
+            pii_redaction: None,
         });
 
         let (rehydrated, variant_errors) = rehydrate_function(stored, &variant_rows, &files)?;

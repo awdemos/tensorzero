@@ -158,6 +158,9 @@ mod tests {
                 experimentation: ExperimentationConfigWithNamespaces::default(),
                 all_explicit_templates_names: Default::default(),
                 evaluators: HashMap::new(),
+
+                pii_redaction: None,
+                pii_redactor: std::sync::OnceLock::new(),
             })),
         );
 
@@ -173,6 +176,9 @@ mod tests {
                 experimentation: ExperimentationConfigWithNamespaces::default(),
                 all_explicit_template_names: Default::default(),
                 evaluators: HashMap::new(),
+
+                pii_redaction: None,
+                pii_redactor: std::sync::OnceLock::new(),
             })),
         );
 

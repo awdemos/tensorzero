@@ -987,6 +987,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })
     }
 
@@ -1001,6 +1004,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })
     }
 
@@ -1025,6 +1031,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })
     }
 
@@ -1050,6 +1059,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })
     }
 

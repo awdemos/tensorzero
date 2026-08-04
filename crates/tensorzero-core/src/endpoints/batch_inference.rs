@@ -47,12 +47,14 @@ use crate::inference::types::resolved_input::LazyResolvedInput;
 use crate::inference::types::{
     ChatInferenceDatabaseInsert, ContentBlockChatOutput, FetchContext, InferenceDatabaseInsert,
     InferenceResult, JsonInferenceDatabaseInsert, JsonInferenceOutput, Latency,
-    ModelInferenceResponseWithMetadata, RequestMessagesOrBatch, StoredModelInference, Usage,
+    ModelInferenceResponseWithMetadata, RequestMessagesOrBatch, StoredInput, StoredModelInference,
+    Usage,
 };
 use crate::inference::types::{Input, InputExt, batch::StartBatchModelInferenceWithMetadata};
 use crate::jsonschema_util::JSONSchema;
 use crate::model::ModelTable;
 use crate::observability::internal_metrics::TENSORZERO_INFERENCES_TOTAL;
+use crate::pii::PiiRedactionTarget;
 use crate::rate_limiting::ScopeInfo;
 use crate::relay::TensorzeroRelay;
 use crate::tool::{
@@ -63,6 +65,15 @@ use crate::utils::gateway::{AppState, AppStateData, ResolvedAppStateData, Struct
 use crate::variant::{BatchInferenceConfig, InferenceConfig, Variant, VariantInfo};
 use tensorzero_auth::middleware::RequestApiKeyExtension;
 use tensorzero_inference_types::tool::DynamicToolParams;
+
+fn apply_pii_redaction_to_stored_input(input: &mut Option<StoredInput>, function: &FunctionConfig) {
+    if let Some(stored_input) = input.as_mut()
+        && let Some(redactor) = function.pii_redactor()
+        && redactor.applies_to(PiiRedactionTarget::Storage)
+    {
+        redactor.redact_stored_input(stored_input);
+    }
+}
 
 /// The expected payload to the `/start_batch_inference` endpoint.
 /// It will be a JSON object with the following fields:
@@ -227,6 +238,20 @@ pub async fn start_batch_inference(
     // Retrieve or generate the episode IDs and validate them (in the impl)
     let episode_ids: BatchEpisodeIds =
         BatchEpisodeIdsWithSize(params.episode_ids, num_inferences).try_into()?;
+
+    // Validate that per-inference tags match the batch size
+    if let Some(tags) = &params.tags
+        && tags.len() != num_inferences
+    {
+        return Err(ErrorDetails::InvalidRequest {
+            message: format!(
+                "tags vector length ({}) does not match number of inferences ({})",
+                tags.len(),
+                num_inferences
+            ),
+        }
+        .into());
+    }
 
     // Increment the request count
     counter!(
@@ -1087,7 +1112,7 @@ pub async fn write_completed_batch_inference<'a>(
             function_name: _,
             variant_name,
             episode_id,
-            input,
+            mut input,
             input_messages,
             system,
             tool_params,
@@ -1213,6 +1238,7 @@ pub async fn write_completed_batch_inference<'a>(
                 .get_model_inferences(function_name, &variant_name, config.hash.clone())
                 .await,
         );
+        apply_pii_redaction_to_stored_input(&mut input, &function);
         match inference_result {
             InferenceResult::Chat(chat_result) => {
                 let chat_inference = ChatInferenceDatabaseInsert::new(chat_result, input, metadata);
@@ -1223,6 +1249,16 @@ pub async fn write_completed_batch_inference<'a>(
                 inference_rows_to_write.push(InferenceDatabaseInsert::Json(json_inference));
             }
         }
+    }
+
+    // If the provider returned elements whose DB rows are not visible yet (e.g. a subset
+    // of rows is still behind replication), return a retryable error so the batch stays
+    // Pending and a later poll can write them instead of silently dropping those inferences.
+    if !response.elements.is_empty() {
+        return Err(Error::new(ErrorDetails::BatchInferenceNotYetVisible {
+            batch_id: batch_request.batch_id,
+            expected_count: inference_ids.len(),
+        }));
     }
 
     // Write all the *Inference rows to the database (dual-write via InferenceQueries trait)

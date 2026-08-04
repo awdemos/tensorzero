@@ -1243,6 +1243,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
         let json_mode = JsonMode::Off;
 
@@ -1296,6 +1299,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
 
         let json_mode = JsonMode::On;
@@ -1472,6 +1478,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
 
         let request_messages = vec![RequestMessage {
@@ -1592,6 +1601,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
         let output_schema = json!({
             "type": "object",
@@ -1806,6 +1818,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
 
         let request_messages = vec![RequestMessage {
@@ -1973,6 +1988,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
 
         // Create an input message
@@ -2144,6 +2162,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })));
 
         let request_messages = vec![RequestMessage {

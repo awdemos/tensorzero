@@ -1355,6 +1355,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
         let good_provider_config = ProviderConfig::Dummy(DummyProvider {
             model_name: "good".into(),
@@ -1892,6 +1895,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
         let inference_config = InferenceConfig {
             templates: templates.clone(),
@@ -2088,6 +2094,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
         let inference_params = InferenceParams {
             chat_completion: ChatCompletionInferenceParams {
@@ -2224,6 +2233,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
         let inference_params = InferenceParams::default();
         // Will dynamically set "response" instead of "answer"
@@ -2384,6 +2396,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
 
         let system_template = get_system_template();
@@ -2694,6 +2709,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
         let mut inference_params = InferenceParams::default();
         let inference_config = InferenceConfig {
@@ -2801,6 +2819,8 @@ mod tests {
             schemas: SchemaData::load(None, None, None, UninitializedSchemas::default(), "test")
                 .unwrap(),
             output_schema: JSONSchema::from_value(output_schema_value.clone()).unwrap(),
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         });
         let inference_config = InferenceConfig {

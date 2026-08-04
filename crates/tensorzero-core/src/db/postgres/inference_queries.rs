@@ -26,7 +26,7 @@ use crate::db::inferences::{
     VariantThroughput,
 };
 use crate::db::postgres::inference_filter_helpers::{MetricJoinRegistry, apply_inference_filter};
-use crate::db::query_helpers::{json_double_escape_string_without_quotes, uuid_to_datetime};
+use crate::db::query_helpers::{build_search_like_pattern, uuid_to_datetime};
 use crate::endpoints::inference::InferenceParams;
 use crate::error::{Error, ErrorDetails};
 use crate::function::FunctionConfigType;
@@ -939,13 +939,13 @@ fn build_chat_inferences_query(
     apply_inference_filter(&mut query_builder, params.filters, config)?;
 
     if let Some(search_query) = params.search_query_experimental {
-        let json_escaped_query = json_double_escape_string_without_quotes(search_query)?;
-        let search_pattern = format!("%{json_escaped_query}%");
+        // Case-insensitive literal substring search on input and output
+        let search_pattern = build_search_like_pattern(search_query)?;
         query_builder.push(" AND (io.input::text ILIKE ");
         query_builder.push_bind(search_pattern.clone());
-        query_builder.push(" OR io.output::text ILIKE ");
+        query_builder.push(" ESCAPE '\\' OR io.output::text ILIKE ");
         query_builder.push_bind(search_pattern);
-        query_builder.push(")");
+        query_builder.push(" ESCAPE '\\')");
     }
 
     // Handle pagination cursor
@@ -1080,13 +1080,13 @@ fn build_json_inferences_query(
     apply_inference_filter(&mut query_builder, params.filters, config)?;
 
     if let Some(search_query) = params.search_query_experimental {
-        let json_escaped_query = json_double_escape_string_without_quotes(search_query)?;
-        let search_pattern = format!("%{json_escaped_query}%");
+        // Case-insensitive literal substring search on input and output
+        let search_pattern = build_search_like_pattern(search_query)?;
         query_builder.push(" AND (io.input::text ILIKE ");
         query_builder.push_bind(search_pattern.clone());
-        query_builder.push(" OR io.output::text ILIKE ");
+        query_builder.push(" ESCAPE '\\' OR io.output::text ILIKE ");
         query_builder.push_bind(search_pattern);
-        query_builder.push(")");
+        query_builder.push(" ESCAPE '\\')");
     }
 
     // Handle pagination cursor
@@ -1331,7 +1331,8 @@ fn build_inferences_union_query(
     let order_by_clause = format!("ORDER BY {}", order_clauses.join(", "));
 
     // Inner limit is (limit + offset) to ensure we fetch enough rows before applying outer offset
-    let inner_limit = (params.limit + params.offset) as i64;
+    // Widen to i64 before adding to avoid u32 overflow
+    let inner_limit = i64::from(params.limit) + i64::from(params.offset);
 
     // Build the SELECT clause based on output_source
     let (chat_output_select, json_output_select) = match params.output_source {
@@ -1502,13 +1503,13 @@ fn apply_union_filters(
 
     // Apply search query filter (input/output are in IO tables)
     if let Some(search_query) = params.search_query_experimental {
-        let json_escaped_query = json_double_escape_string_without_quotes(search_query)?;
-        let search_pattern = format!("%{json_escaped_query}%");
+        // Case-insensitive literal substring search on input and output
+        let search_pattern = build_search_like_pattern(search_query)?;
         query_builder.push(" AND (io.input::text ILIKE ");
         query_builder.push_bind(search_pattern.clone());
-        query_builder.push(" OR io.output::text ILIKE ");
+        query_builder.push(" ESCAPE '\\' OR io.output::text ILIKE ");
         query_builder.push_bind(search_pattern);
-        query_builder.push(")");
+        query_builder.push(" ESCAPE '\\')");
     }
 
     // Handle pagination cursor
@@ -1625,13 +1626,13 @@ async fn count_single_table_inferences(
     apply_inference_filter(&mut query_builder, params.filters, config)?;
 
     if let Some(search_query) = params.search_query_experimental {
-        let json_escaped_query = json_double_escape_string_without_quotes(search_query)?;
-        let search_pattern = format!("%{json_escaped_query}%");
+        // Case-insensitive literal substring search on input and output
+        let search_pattern = build_search_like_pattern(search_query)?;
         query_builder.push(" AND (io.input::text ILIKE ");
         query_builder.push_bind(search_pattern.clone());
-        query_builder.push(" OR io.output::text ILIKE ");
+        query_builder.push(" ESCAPE '\\' OR io.output::text ILIKE ");
         query_builder.push_bind(search_pattern);
-        query_builder.push(")");
+        query_builder.push(" ESCAPE '\\')");
     }
 
     let query = query_builder.build_query_scalar::<i64>();
@@ -1805,13 +1806,13 @@ fn apply_count_filters(
     apply_inference_filter(query_builder, params.filters, config)?;
 
     if let Some(search_query) = params.search_query_experimental {
-        let json_escaped_query = json_double_escape_string_without_quotes(search_query)?;
-        let search_pattern = format!("%{json_escaped_query}%");
+        // Case-insensitive literal substring search on input and output
+        let search_pattern = build_search_like_pattern(search_query)?;
         query_builder.push(" AND (io.input::text ILIKE ");
         query_builder.push_bind(search_pattern.clone());
-        query_builder.push(" OR io.output::text ILIKE ");
+        query_builder.push(" ESCAPE '\\' OR io.output::text ILIKE ");
         query_builder.push_bind(search_pattern);
-        query_builder.push(")");
+        query_builder.push(" ESCAPE '\\')");
     }
 
     Ok(())
@@ -2236,7 +2237,7 @@ mod tests {
             FROM tensorzero.chat_inferences i
             LEFT JOIN tensorzero.chat_inference_data io ON io.id = i.id AND io.created_at = i.created_at
             WHERE TRUE AND i.function_name = $1
-            AND (io.input::text ILIKE $2 OR io.output::text ILIKE $3)
+            AND (io.input::text ILIKE $2 ESCAPE '\' OR io.output::text ILIKE $3 ESCAPE '\')
             ORDER BY i.id DESC
             LIMIT $4 OFFSET $5
             ",
@@ -2490,7 +2491,7 @@ mod tests {
         // Both subqueries should have the metric filter via EXISTS subquery
         assert_query_contains(
             sql.as_str(),
-            "EXISTS (SELECT 1 FROM tensorzero.float_metric_feedback f WHERE f.target_id = i.id AND f.metric_name =",
+            "EXISTS (SELECT 1 FROM (SELECT value FROM tensorzero.float_metric_feedback f2 WHERE f2.target_id = i.id AND f2.metric_name =",
         );
     }
 
@@ -2516,7 +2517,7 @@ mod tests {
         // Both subqueries should have the metric filter via EXISTS subquery
         assert_query_contains(
             sql.as_str(),
-            "EXISTS (SELECT 1 FROM tensorzero.boolean_metric_feedback f WHERE f.target_id = i.id AND f.metric_name =",
+            "EXISTS (SELECT 1 FROM (SELECT value FROM tensorzero.boolean_metric_feedback f2 WHERE f2.target_id = i.id AND f2.metric_name =",
         );
     }
 
@@ -2594,7 +2595,7 @@ mod tests {
         let sql = query_builder.sql();
 
         // Episode-level metrics should join on episode_id
-        assert_query_contains(sql.as_str(), "f.target_id = i.episode_id");
+        assert_query_contains(sql.as_str(), "f2.target_id = i.episode_id");
     }
 
     // ===== build_inference_metadata_query tests =====

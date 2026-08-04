@@ -1,5 +1,8 @@
 use std::collections::HashSet;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 use schemars::JsonSchema;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
@@ -868,6 +871,8 @@ impl UninitializedEvaluatorConfig {
                     all_explicit_template_names: all_template_names,
                     experimentation,
                     evaluators: HashMap::new(),
+                    pii_redaction: None,
+                    pii_redactor: OnceLock::new(),
                 });
                 #[expect(deprecated)]
                 Ok((
@@ -1756,6 +1761,9 @@ mod tests {
                 &HashMap::new(),
             ),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
         functions.insert(function_name.to_string(), Arc::new(function_config));
 
@@ -2267,6 +2275,9 @@ mod tests {
                         &HashMap::new(),
                     ),
                     evaluators: HashMap::new(),
+
+                    pii_redaction: None,
+                    pii_redactor: std::sync::OnceLock::new(),
                 })),
             );
 
@@ -2544,6 +2555,9 @@ mod tests {
                 &HashMap::new(),
             ),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
         functions.insert(function_name.to_string(), Arc::new(function_config));
 
@@ -2758,6 +2772,9 @@ mod tests {
                     &HashMap::new(),
                 ),
                 evaluators: HashMap::new(),
+
+                pii_redaction: None,
+                pii_redactor: std::sync::OnceLock::new(),
             })),
         );
 

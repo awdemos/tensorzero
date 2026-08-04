@@ -82,6 +82,7 @@ fn get_hello_chat_function() -> Result<UninitializedFunctionConfig, Error> {
             ),
             experimentation: None,
             evaluators: HashMap::new(),
+            pii_redaction: None,
         },
     ))
 }
@@ -105,6 +106,7 @@ fn get_hello_json_function() -> UninitializedFunctionConfig {
         ),
         experimentation: None,
         evaluators: HashMap::new(),
+        pii_redaction: None,
     })
 }
 
@@ -190,6 +192,7 @@ fn get_gepa_analyze_function() -> Result<UninitializedFunctionConfig, Error> {
             ),
             experimentation: None,
             evaluators: HashMap::new(),
+            pii_redaction: None,
         },
     ))
 }
@@ -317,6 +320,7 @@ fn get_gepa_mutate_function() -> Result<UninitializedFunctionConfig, Error> {
             ),
             experimentation: None,
             evaluators: HashMap::new(),
+            pii_redaction: None,
         },
     ))
 }

@@ -261,6 +261,9 @@ pub fn validate_gepa_config(
                     all_explicit_templates_names: Default::default(),
                     experimentation: Default::default(),
                     evaluators: Default::default(),
+
+                    pii_redaction: None,
+                    pii_redactor: std::sync::OnceLock::new(),
                 }))
             }
             FunctionConfig::Json(json_config) => {
@@ -274,6 +277,9 @@ pub fn validate_gepa_config(
                     all_explicit_template_names: Default::default(),
                     experimentation: Default::default(),
                     evaluators: Default::default(),
+
+                    pii_redaction: None,
+                    pii_redactor: std::sync::OnceLock::new(),
                 }))
             }
         }
@@ -749,6 +755,9 @@ pub fn validate_gepa_config_uninitialized(
                     all_explicit_templates_names: Default::default(),
                     experimentation: Default::default(),
                     evaluators: Default::default(),
+
+                    pii_redaction: None,
+                    pii_redactor: std::sync::OnceLock::new(),
                 }))
             }
             FunctionConfig::Json(json_config) => {
@@ -761,6 +770,9 @@ pub fn validate_gepa_config_uninitialized(
                     all_explicit_template_names: Default::default(),
                     experimentation: Default::default(),
                     evaluators: Default::default(),
+
+                    pii_redaction: None,
+                    pii_redactor: std::sync::OnceLock::new(),
                 }))
             }
         }
@@ -1630,6 +1642,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators,
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }))
     }
 
@@ -1859,6 +1874,8 @@ mod tests {
                 description: None,
                 experimentation: None,
                 evaluators: HashMap::new(),
+
+                pii_redaction: None,
             }),
         );
 
@@ -1935,6 +1952,8 @@ mod tests {
                         description: None,
                         experimentation: None,
                         evaluators: HashMap::new(),
+
+                        pii_redaction: None,
                     },
                 ),
             );

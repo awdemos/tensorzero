@@ -158,6 +158,8 @@ fn sample_function() -> UninitializedFunctionConfig {
         description: Some("JSON test function".to_string()),
         experimentation: None,
         evaluators: HashMap::new(),
+
+        pii_redaction: None,
     })
 }
 
@@ -396,6 +398,7 @@ async fn load_config_from_db_skips_invalid_collection_rows_and_broken_functions(
             description: Some("broken function".to_string()),
             experimentation: None,
             evaluators: None,
+            pii_redaction: None,
         }))
         .expect("broken function config should serialize"),
     )

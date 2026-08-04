@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tracing::instrument;
 use uuid::Uuid;
 
@@ -41,6 +41,7 @@ use crate::inference::types::{
 use crate::jsonschema_util::JSONSchema;
 use crate::minijinja_util::TemplateConfig;
 use crate::model::ModelTable;
+use crate::pii::{PiiRedactionConfig, PiiRedactor};
 use crate::tool::{
     StaticToolConfig, ToolCallConfig, ToolCallConfigConstructorArgs, ToolCallConfigDatabaseInsert,
     ToolChoice,
@@ -199,6 +200,13 @@ impl FunctionConfig {
         }
     }
 
+    pub fn pii_redactor(&self) -> Option<&PiiRedactor> {
+        match self {
+            FunctionConfig::Chat(config) => config.pii_redactor(),
+            FunctionConfig::Json(config) => config.pii_redactor(),
+        }
+    }
+
     pub fn as_uninitialized(&self) -> UninitializedFunctionConfig {
         match self {
             FunctionConfig::Chat(chat) => {
@@ -212,6 +220,10 @@ impl FunctionConfig {
 }
 
 impl FunctionConfigChat {
+    pub fn pii_redactor(&self) -> Option<&PiiRedactor> {
+        self.pii_redactor.get().and_then(|r| r.as_ref())
+    }
+
     pub fn as_uninitialized(&self) -> UninitializedFunctionConfigChat {
         UninitializedFunctionConfigChat {
             variants: self
@@ -233,11 +245,16 @@ impl FunctionConfigChat {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.as_uninitialized()))
                 .collect(),
+            pii_redaction: self.pii_redaction.clone(),
         }
     }
 }
 
 impl FunctionConfigJson {
+    pub fn pii_redactor(&self) -> Option<&PiiRedactor> {
+        self.pii_redactor.get().and_then(|r| r.as_ref())
+    }
+
     pub fn as_uninitialized(&self) -> UninitializedFunctionConfigJson {
         UninitializedFunctionConfigJson {
             variants: self
@@ -260,6 +277,7 @@ impl FunctionConfigJson {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.as_uninitialized()))
                 .collect(),
+            pii_redaction: self.pii_redaction.clone(),
         }
     }
 }
@@ -440,6 +458,11 @@ pub struct FunctionConfigChat {
     // the same template error for every variant.
     #[serde(skip)]
     pub all_explicit_templates_names: HashSet<String>,
+    #[ts(skip)]
+    pub pii_redaction: Option<PiiRedactionConfig>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub pii_redactor: OnceLock<Option<PiiRedactor>>,
 }
 
 #[derive(ts_rs::TS, Debug, Default, Serialize)]
@@ -456,6 +479,11 @@ pub struct FunctionConfigJson {
     // See `FunctionConfigChat.all_explicit_template_names`.
     #[serde(skip)]
     pub all_explicit_template_names: HashSet<String>,
+    #[ts(skip)]
+    pub pii_redaction: Option<PiiRedactionConfig>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub pii_redactor: OnceLock<Option<PiiRedactor>>,
 }
 
 impl FunctionConfig {
@@ -1027,6 +1055,8 @@ mod tests {
             variants: HashMap::new(),
             schemas: SchemaData::default(),
             tools: vec![],
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         };
         let function_config = FunctionConfig::Chat(chat_config);
@@ -1118,6 +1148,8 @@ mod tests {
             )
             .unwrap(),
             tools: vec![],
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         };
         let function_config = FunctionConfig::Chat(chat_config);
@@ -1185,6 +1217,8 @@ mod tests {
             )
             .unwrap(),
             tools: vec![],
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         };
         let function_config = FunctionConfig::Chat(chat_config);
@@ -1253,6 +1287,8 @@ mod tests {
             )
             .unwrap(),
             tools: vec![],
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         };
         let function_config = FunctionConfig::Chat(chat_config);
@@ -1325,6 +1361,8 @@ mod tests {
             )
             .unwrap(),
             tools: vec![],
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         };
         let function_config = FunctionConfig::Chat(chat_config);
@@ -1416,6 +1454,8 @@ mod tests {
             )
             .unwrap(),
             tools: vec![],
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         };
         let function_config = FunctionConfig::Chat(chat_config);
@@ -1462,6 +1502,8 @@ mod tests {
             variants: HashMap::new(),
             schemas: SchemaData::default(),
             tools: vec![],
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         };
         let function_config = FunctionConfig::Chat(chat_config);
@@ -1505,6 +1547,8 @@ mod tests {
             )
             .unwrap(),
             tools: vec![],
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         };
         let function_config = FunctionConfig::Chat(chat_config);
@@ -1566,6 +1610,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         };
         let function_config = FunctionConfig::Json(tool_config);
 
@@ -1654,6 +1701,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         };
         let function_config = FunctionConfig::Json(tool_config);
 
@@ -1730,6 +1780,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         };
         let function_config = FunctionConfig::Json(tool_config);
 
@@ -1806,6 +1859,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         };
         let function_config = FunctionConfig::Json(tool_config);
 
@@ -1885,6 +1941,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         };
         let function_config = FunctionConfig::Json(tool_config);
 
@@ -1970,6 +2029,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         };
         let function_config = FunctionConfig::Chat(chat_config);
         assert_eq!(
@@ -1989,6 +2051,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         };
         let function_config = FunctionConfig::Json(json_config);
         assert_eq!(
@@ -2007,6 +2072,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         };
         let function_config = FunctionConfig::Chat(chat_config);
         assert_eq!(function_config.description(), None);
@@ -2043,6 +2111,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
         let raw_request = "raw_request".to_string();
 
@@ -2672,6 +2743,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
         let inference_id = Uuid::now_v7();
         let content_blocks = vec![r#"{"answer": "42"}"#.to_string().into()];
@@ -2876,6 +2950,9 @@ mod tests {
             experimentation,
             all_explicit_templates_names: HashSet::new(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })
     }
 

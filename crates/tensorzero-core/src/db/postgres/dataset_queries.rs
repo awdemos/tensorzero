@@ -19,7 +19,7 @@ use crate::db::datasets::{
     DEFAULT_ALLOW_STALE_IN_GET_DATAPOINT, DatasetMetadata, DatasetQueries, GetDatapointParams,
     GetDatapointsParams, GetDatasetMetadataParams,
 };
-use crate::db::query_helpers::{json_double_escape_string_without_quotes, uuid_to_datetime};
+use crate::db::query_helpers::{build_search_like_pattern, uuid_to_datetime};
 use crate::db::stored_datapoint::{
     StoredChatInferenceDatapoint, StoredDatapoint, StoredJsonInferenceDatapoint,
 };
@@ -378,7 +378,8 @@ fn build_datapoints_union_query(
     let order_by_clause = build_order_by_clause_string(params.order_by.as_ref());
 
     // Inner limit is (limit + offset) to ensure we fetch enough rows before applying outer offset
-    let inner_limit = (params.limit + params.offset) as i64;
+    // Widen to i64 before adding to avoid u32 overflow
+    let inner_limit = i64::from(params.limit) + i64::from(params.offset);
 
     // Build the chat subquery
     let mut qb = QueryBuilder::new(
@@ -925,18 +926,17 @@ fn add_common_where_clauses(
     }
 
     if let Some(query) = search_query {
-        // Case-insensitive substring search on input and output
-        let json_escaped_query = json_double_escape_string_without_quotes(query)?;
-        let search_pattern = format!("%{json_escaped_query}%");
+        // Case-insensitive literal substring search on input and output
+        let search_pattern = build_search_like_pattern(query)?;
         qb.push(" AND (");
         qb.push(input_column);
         qb.push("::TEXT ILIKE ");
         qb.push_bind(search_pattern.clone());
-        qb.push(" OR ");
+        qb.push(" ESCAPE '\\' OR ");
         qb.push(output_column);
         qb.push("::TEXT ILIKE ");
         qb.push_bind(search_pattern);
-        qb.push(")");
+        qb.push(" ESCAPE '\\')");
     }
 
     Ok(())
@@ -1479,7 +1479,7 @@ mod tests {
                 FROM tensorzero.chat_datapoints
                 WHERE TRUE
                 AND dataset_name = $1 AND function_name = $2 AND id = ANY($3)
-                AND (input::TEXT ILIKE $4 OR output::TEXT ILIKE $5)
+                AND (input::TEXT ILIKE $4 ESCAPE '\' OR output::TEXT ILIKE $5 ESCAPE '\')
                 ORDER BY updated_at ASC, id DESC LIMIT $6)
                 UNION ALL
                 (SELECT
@@ -1492,7 +1492,7 @@ mod tests {
                 FROM tensorzero.json_datapoints
                 WHERE TRUE
                 AND dataset_name = $7 AND function_name = $8 AND id = ANY($9)
-                AND (input::TEXT ILIKE $10 OR output::TEXT ILIKE $11)
+                AND (input::TEXT ILIKE $10 ESCAPE '\' OR output::TEXT ILIKE $11 ESCAPE '\')
                 ORDER BY updated_at ASC, id DESC LIMIT $12)
             ) AS combined
             ORDER BY updated_at ASC, id DESC LIMIT $13 OFFSET $14

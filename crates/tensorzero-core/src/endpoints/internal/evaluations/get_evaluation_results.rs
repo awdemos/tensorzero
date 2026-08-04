@@ -257,6 +257,8 @@ mod tests {
             Arc::new(FunctionConfig::Json(FunctionConfigJson {
                 output_schema: JSONSchema::from_value(serde_json::json!({"type": "object"}))
                     .unwrap(),
+                pii_redaction: None,
+                pii_redactor: std::sync::OnceLock::new(),
                 ..Default::default()
             })),
         );

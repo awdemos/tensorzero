@@ -531,6 +531,8 @@ async fn test_write_read_completed_batch_inference_chat(
     });
     let function_config = Arc::new(FunctionConfig::Chat(FunctionConfigChat {
         variants: HashMap::new(),
+        pii_redaction: None,
+        pii_redactor: std::sync::OnceLock::new(),
         ..Default::default()
     }));
     let mut config = Config::new_empty()
@@ -845,6 +847,8 @@ async fn test_write_read_completed_batch_inference_json(
     let function_config = Arc::new(FunctionConfig::Json(FunctionConfigJson {
         variants: HashMap::new(),
         output_schema,
+        pii_redaction: None,
+        pii_redactor: std::sync::OnceLock::new(),
         ..Default::default()
     }));
     let mut config = Config::new_empty()

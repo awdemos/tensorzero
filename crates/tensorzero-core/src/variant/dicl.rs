@@ -1202,6 +1202,8 @@ mod tests {
         ];
 
         let function = FunctionConfig::Chat(FunctionConfigChat {
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         });
         // Parse the raw examples
@@ -1238,6 +1240,8 @@ mod tests {
         }];
 
         let function = FunctionConfig::Chat(FunctionConfigChat {
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         });
 
@@ -1308,6 +1312,8 @@ mod tests {
         ];
 
         let function = FunctionConfig::Chat(FunctionConfigChat {
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         });
         // Parse the raw examples
@@ -1387,6 +1393,8 @@ mod tests {
             },
         ];
         let json_function = FunctionConfig::Json(FunctionConfigJson {
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
             ..Default::default()
         });
 
@@ -1482,6 +1490,9 @@ mod tests {
             all_explicit_templates_names: Default::default(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
 
         // Call prepare_request with EMPTY examples
@@ -1613,6 +1624,9 @@ mod tests {
             all_explicit_templates_names: Default::default(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }));
 
         // Call prepare_request with examples

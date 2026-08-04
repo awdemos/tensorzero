@@ -200,7 +200,7 @@ impl DatasetQueries for ClickHouseConnectionInfo {
         } = params;
         let limit_str = limit.to_string();
         let offset_str = offset.to_string();
-        let subquery_limit_str = (limit + offset).to_string();
+        let subquery_limit_str = (u64::from(*limit) + u64::from(*offset)).to_string();
 
         // If neither IDs nor dataset are provided, reject the query.
         if dataset_name.is_none() && ids.is_none() {
@@ -663,7 +663,7 @@ fn get_order_by_clause(
     }
 
     // Generate ORDER BY SQL for datapoints
-    let order_parts: Vec<String> = order_by_vec
+    let mut order_parts: Vec<String> = order_by_vec
         .iter()
         .map(|order_spec| {
             let column = match order_spec.term {
@@ -674,6 +674,9 @@ fn get_order_by_clause(
             format!("{column} {direction}")
         })
         .collect();
+
+    // Always add id as tie-breaker for deterministic ordering
+    order_parts.push("id DESC".to_string());
 
     Ok(format!("ORDER BY {}", order_parts.join(", ")))
 }
@@ -830,6 +833,7 @@ impl ClickHouseConnectionInfo {
 
 #[cfg(test)]
 mod tests {
+    use googletest::prelude::*;
     use serde_json::json;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -3143,5 +3147,37 @@ mod tests {
 
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 3); // 1 from chat + 2 from json
+    }
+
+    #[gtest]
+    fn test_get_order_by_clause_adds_id_tiebreaker() {
+        let order_by = vec![DatapointOrderBy {
+            term: DatapointOrderByTerm::Timestamp,
+            direction: OrderDirection::Asc,
+        }];
+        let clause =
+            get_order_by_clause(Some(&order_by), None).expect("timestamp ordering should be valid");
+        expect_that!(
+            clause.as_str(),
+            eq("ORDER BY updated_at ASC, id DESC"),
+            "explicit order_by must keep the id tie-breaker for deterministic pagination"
+        );
+
+        let multi_order_by = vec![
+            DatapointOrderBy {
+                term: DatapointOrderByTerm::Timestamp,
+                direction: OrderDirection::Desc,
+            },
+            DatapointOrderBy {
+                term: DatapointOrderByTerm::SearchRelevance,
+                direction: OrderDirection::Asc,
+            },
+        ];
+        let clause = get_order_by_clause(Some(&multi_order_by), Some(&"query".to_string()))
+            .expect("search relevance ordering with a search query should be valid");
+        expect_that!(
+            clause.as_str(),
+            eq("ORDER BY updated_at DESC, total_term_frequency ASC, id DESC")
+        );
     }
 }

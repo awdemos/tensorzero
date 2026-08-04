@@ -408,6 +408,8 @@ fn sample_json_function() -> UninitializedFunctionConfig {
                 }),
             ),
         ]),
+
+        pii_redaction: None,
     })
 }
 
@@ -639,6 +641,8 @@ async fn write_function_config_reuses_unchanged_variants(pool: PgPool) {
         description: Some("reuse test v1".to_string()),
         experimentation: None,
         evaluators: HashMap::new(),
+
+        pii_redaction: None,
     });
 
     let result_v1 = postgres
@@ -698,6 +702,8 @@ async fn write_function_config_reuses_unchanged_variants(pool: PgPool) {
             namespaces: HashMap::new(),
         }),
         evaluators: HashMap::new(),
+
+        pii_redaction: None,
     });
 
     let result_v2 = postgres

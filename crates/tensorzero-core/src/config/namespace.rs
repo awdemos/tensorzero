@@ -274,6 +274,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation,
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         }))
     }
 

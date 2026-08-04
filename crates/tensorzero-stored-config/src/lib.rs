@@ -59,7 +59,8 @@ pub use stored_function_config::{
     STORED_FUNCTION_CONFIG_SCHEMA_REVISION, StoredAdaptiveExperimentationAlgorithm,
     StoredAdaptiveExperimentationConfig, StoredChatFunctionConfig, StoredExperimentationConfig,
     StoredExperimentationConfigWithNamespaces, StoredFunctionConfig, StoredJsonFunctionConfig,
-    StoredStaticExperimentationConfig, StoredToolChoice,
+    StoredPiiRedactionConfig, StoredPiiRedactionTarget, StoredStaticExperimentationConfig,
+    StoredToolChoice,
 };
 pub use stored_gateway_config::{
     STORED_GATEWAY_CONFIG_SCHEMA_REVISION, StoredAuthConfig, StoredBatchWritesConfig,

@@ -208,6 +208,9 @@ mod tests {
             experimentation: Default::default(),
             all_explicit_templates_names: Default::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
 
         let metric_config = MetricConfig {
@@ -273,6 +276,9 @@ mod tests {
             experimentation: Default::default(),
             all_explicit_templates_names: Default::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
 
         // Create a metric config

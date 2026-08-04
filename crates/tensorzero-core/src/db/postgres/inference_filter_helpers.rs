@@ -84,13 +84,15 @@ fn apply_float_metric_filter(
     };
     let operator = fm.comparison_operator.to_sql_operator();
 
-    // Use EXISTS subquery to filter by metric value
-    query_builder
-        .push("EXISTS (SELECT 1 FROM tensorzero.float_metric_feedback f WHERE f.target_id = ");
+    // Filter on the latest feedback value for the target, matching ClickHouse's
+    // `argMax(value, timestamp) GROUP BY target_id` semantics.
+    query_builder.push(
+        "EXISTS (SELECT 1 FROM (SELECT value FROM tensorzero.float_metric_feedback f2 WHERE f2.target_id = "
+    );
     query_builder.push(join_column);
-    query_builder.push(" AND f.metric_name = ");
+    query_builder.push(" AND f2.metric_name = ");
     query_builder.push_bind(fm.metric_name.clone());
-    query_builder.push(" AND f.value ");
+    query_builder.push(" ORDER BY f2.created_at DESC LIMIT 1) f WHERE f.value ");
     query_builder.push(operator);
     query_builder.push(" ");
     query_builder.push_bind(fm.value);
@@ -122,13 +124,15 @@ fn apply_boolean_metric_filter(
         MetricConfigLevel::Episode => "i.episode_id",
     };
 
-    // Use EXISTS subquery to filter by metric value
-    query_builder
-        .push("EXISTS (SELECT 1 FROM tensorzero.boolean_metric_feedback f WHERE f.target_id = ");
+    // Filter on the latest feedback value for the target, matching ClickHouse's
+    // `argMax(value, timestamp) GROUP BY target_id` semantics.
+    query_builder.push(
+        "EXISTS (SELECT 1 FROM (SELECT value FROM tensorzero.boolean_metric_feedback f2 WHERE f2.target_id = "
+    );
     query_builder.push(join_column);
-    query_builder.push(" AND f.metric_name = ");
+    query_builder.push(" AND f2.metric_name = ");
     query_builder.push_bind(bm.metric_name.clone());
-    query_builder.push(" AND f.value = ");
+    query_builder.push(" ORDER BY f2.created_at DESC LIMIT 1) f WHERE f.value = ");
     query_builder.push_bind(bm.value);
     query_builder.push(")");
 
@@ -472,7 +476,7 @@ mod tests {
         let sql = qb.sql();
         assert_query_equals(
             sql.as_str(),
-            "WHERE 1=1 AND EXISTS (SELECT 1 FROM tensorzero.float_metric_feedback f WHERE f.target_id = i.id AND f.metric_name = $1 AND f.value > $2)",
+            "WHERE 1=1 AND EXISTS (SELECT 1 FROM (SELECT value FROM tensorzero.float_metric_feedback f2 WHERE f2.target_id = i.id AND f2.metric_name = $1 ORDER BY f2.created_at DESC LIMIT 1) f WHERE f.value > $2)",
         );
     }
 
@@ -488,7 +492,7 @@ mod tests {
         let sql = qb.sql();
         assert_query_equals(
             sql.as_str(),
-            "WHERE 1=1 AND EXISTS (SELECT 1 FROM tensorzero.boolean_metric_feedback f WHERE f.target_id = i.id AND f.metric_name = $1 AND f.value = $2)",
+            "WHERE 1=1 AND EXISTS (SELECT 1 FROM (SELECT value FROM tensorzero.boolean_metric_feedback f2 WHERE f2.target_id = i.id AND f2.metric_name = $1 ORDER BY f2.created_at DESC LIMIT 1) f WHERE f.value = $2)",
         );
     }
 
@@ -687,7 +691,7 @@ mod tests {
         let sql = qb.sql();
         assert_query_equals(
             sql.as_str(),
-            "WHERE 1=1 AND EXISTS (SELECT 1 FROM tensorzero.boolean_metric_feedback f WHERE f.target_id = i.episode_id AND f.metric_name = $1 AND f.value = $2)",
+            "WHERE 1=1 AND EXISTS (SELECT 1 FROM (SELECT value FROM tensorzero.boolean_metric_feedback f2 WHERE f2.target_id = i.episode_id AND f2.metric_name = $1 ORDER BY f2.created_at DESC LIMIT 1) f WHERE f.value = $2)",
         );
     }
 

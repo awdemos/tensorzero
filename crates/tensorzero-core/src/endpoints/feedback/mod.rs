@@ -1242,6 +1242,9 @@ mod tests {
             all_explicit_templates_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         });
         let config = Config {
             functions: HashMap::from([("test_fn".to_string(), Arc::new(chat_fn))]),
@@ -1549,6 +1552,9 @@ mod tests {
                 all_explicit_templates_names: HashSet::new(),
                 experimentation: ExperimentationConfigWithNamespaces::default(),
                 evaluators: HashMap::new(),
+
+                pii_redaction: None,
+                pii_redactor: std::sync::OnceLock::new(),
             })));
 
         // Case 1: a string passed to a chat function
@@ -1695,6 +1701,9 @@ mod tests {
             all_explicit_template_names: HashSet::new(),
             experimentation: ExperimentationConfigWithNamespaces::default(),
             evaluators: HashMap::new(),
+
+            pii_redaction: None,
+            pii_redactor: std::sync::OnceLock::new(),
         })));
 
         // Case 5: a JSON function with correct output

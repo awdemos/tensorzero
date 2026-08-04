@@ -13,8 +13,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_stream::StreamExt;
@@ -62,6 +62,7 @@ use crate::minijinja_util::TemplateConfig;
 use crate::model::ModelTable;
 use crate::observability::internal_metrics::TENSORZERO_INFERENCES_TOTAL;
 use crate::observability::request_logging::HttpMetricData;
+use crate::pii::PiiRedactionTarget;
 use crate::rate_limiting::{RateLimitingManager, ScopeInfo};
 use crate::relay::TensorzeroRelay;
 use crate::tool::{ToolCallConfig, ToolChoice};
@@ -169,7 +170,7 @@ struct InferenceMetadata {
     pub variant_name: String,
     pub episode_id: Uuid,
     pub inference_id: Uuid,
-    pub input: Arc<LazyResolvedInput>,
+    pub storage_input: Arc<LazyResolvedInput>,
     pub dryrun: bool,
     pub start_time: Instant,
     pub inference_params: InferenceParams,
@@ -514,7 +515,12 @@ pub async fn inference(
         client: http_client,
         object_store_info: &config.object_store_info,
     };
+    let upstream_input = upstream_redacted_input(&params.input, &function);
     let resolved_input = Arc::new(params.input.into_lazy_resolved_input(&fetch_context)?);
+    let upstream_resolved_input = match upstream_input {
+        Some(input) => Arc::new(input.into_lazy_resolved_input(&fetch_context)?),
+        None => resolved_input.clone(),
+    };
 
     // If we don't need sampling (pinned or dynamic variant), directly infer with the single variant
     if !needs_sampling {
@@ -538,7 +544,8 @@ pub async fn inference(
             dryrun,
             start_time,
             stream,
-            resolved_input,
+            resolved_input: upstream_resolved_input,
+            storage_input: resolved_input,
             inference_models,
             inference_clients,
             inference_params: params.params.clone(),
@@ -600,7 +607,8 @@ pub async fn inference(
             dryrun,
             start_time,
             stream,
-            resolved_input: resolved_input.clone(),
+            resolved_input: upstream_resolved_input.clone(),
+            storage_input: resolved_input.clone(),
             inference_models: inference_models.clone(),
             inference_clients: inference_clients.clone(),
             inference_params: params.params.clone(),
@@ -764,6 +772,7 @@ struct InferVariantArgs<'a> {
     start_time: Instant,
     stream: bool,
     resolved_input: Arc<LazyResolvedInput>,
+    storage_input: Arc<LazyResolvedInput>,
     inference_models: InferenceModels,
     inference_clients: InferenceClients,
     inference_params: InferenceParams,
@@ -795,6 +804,7 @@ async fn infer_variant(args: InferVariantArgs<'_>) -> Result<InferenceOutput, Er
         start_time,
         stream,
         resolved_input,
+        storage_input,
         inference_models,
         inference_clients,
         inference_params,
@@ -861,7 +871,7 @@ async fn infer_variant(args: InferVariantArgs<'_>) -> Result<InferenceOutput, Er
             variant_name: inference_config.variant_name.to_string(),
             inference_id,
             episode_id,
-            input: resolved_input,
+            storage_input,
             dryrun,
             start_time,
             inference_params: model_used_info.inference_params.clone(),
@@ -942,6 +952,7 @@ async fn infer_variant(args: InferVariantArgs<'_>) -> Result<InferenceOutput, Er
             let postgres_connection_info = postgres_connection_info.clone();
             let config = config.clone();
             let resolved_input = resolved_input.clone();
+            let function = function.clone();
             // Capture the parent span (function_inference) so we can use it as the parent
             // for write_inference, even if the task is spawned.
             let parent_span = tracing::Span::current();
@@ -951,10 +962,18 @@ async fn infer_variant(args: InferVariantArgs<'_>) -> Result<InferenceOutput, Er
                     postgres_connection_info,
                     primary_datastore,
                 );
-                let _: () = write_inference(
+                let mut resolved_input = match Arc::unwrap_or_clone(resolved_input).resolve().await {
+                    Ok(input) => input,
+                    Err(e) => {
+                        tracing::error!("Failed to resolve input for inference write: {e:?}");
+                        return Ok(());
+                    }
+                };
+                apply_pii_redaction(&mut resolved_input, &function, PiiRedactionTarget::Storage);
+                write_inference(
                     &database,
                     &config,
-                    Arc::unwrap_or_clone(resolved_input).resolve().await?,
+                    resolved_input,
                     result_to_write,
                     write_metadata,
                 )
@@ -1061,6 +1080,8 @@ async fn find_function(
                     all_explicit_templates_names: HashSet::new(),
                     experimentation: ExperimentationConfigWithNamespaces::default(),
                     evaluators: HashMap::new(),
+                    pii_redaction: None,
+                    pii_redactor: OnceLock::new(),
                 })),
                 DEFAULT_FUNCTION_NAME.to_string(),
             ))
@@ -1394,7 +1415,7 @@ fn create_stream(
                 variant_name,
                 inference_id,
                 episode_id,
-                input,
+                storage_input,
                 dryrun: _,
                 start_time,
                 inference_params: _,
@@ -1453,8 +1474,9 @@ fn create_stream(
                         snapshot_hash: config.hash.clone(),
                     };
                     let config = config.clone();
-                        match Arc::unwrap_or_clone(input).resolve().await {
-                            Ok(input) => {
+                        match Arc::unwrap_or_clone(storage_input).resolve().await {
+                            Ok(mut resolved_input) => {
+                                apply_pii_redaction(&mut resolved_input, &function, PiiRedactionTarget::Storage);
                                 let database = DelegatingDatabaseConnection::new(
                                     clickhouse_connection_info.clone(),
                                     postgres_connection_info.clone(),
@@ -1463,7 +1485,7 @@ fn create_stream(
                                 write_inference(
                                     &database,
                                     &config,
-                                    input,
+                                    resolved_input,
                                     inference_response,
                                     write_metadata,
                                 ).await;
@@ -1653,6 +1675,29 @@ pub struct InferenceDatabaseInsertMetadata {
     pub snapshot_hash: SnapshotHash,
 }
 
+fn apply_pii_redaction(
+    input: &mut ResolvedInput,
+    function: &FunctionConfig,
+    target: PiiRedactionTarget,
+) {
+    if let Some(redactor) = function.pii_redactor()
+        && redactor.applies_to(target)
+    {
+        redactor.redact_resolved_input(input);
+    }
+}
+
+fn upstream_redacted_input(input: &Input, function: &FunctionConfig) -> Option<Input> {
+    if let Some(redactor) = function.pii_redactor()
+        && redactor.applies_to(PiiRedactionTarget::Upstream)
+    {
+        let mut redacted = input.clone();
+        redactor.redact_input(&mut redacted);
+        return Some(redacted);
+    }
+    None
+}
+
 async fn write_inference<T: InferenceQueries + ModelInferenceQueries + Send + Sync>(
     database: &T,
     config: &Config,
@@ -1672,7 +1717,9 @@ async fn write_inference<T: InferenceQueries + ModelInferenceQueries + Send + Sy
     // Write the model inferences to the database (dual-write via ModelInferenceQueries trait)
     futures.push(
         async {
-            let _ = database.insert_model_inferences(&model_inferences).await;
+            if let Err(e) = database.insert_model_inferences(&model_inferences).await {
+                tracing::error!("Failed to write model inferences to database: {e}");
+            }
         }
         .boxed(),
     );
@@ -1683,13 +1730,17 @@ async fn write_inference<T: InferenceQueries + ModelInferenceQueries + Send + Sy
                 let stored_input = input.clone().into_stored_input();
                 let chat_inference =
                     ChatInferenceDatabaseInsert::new(result, Some(stored_input), metadata);
-                let _ = database.insert_chat_inferences(&[chat_inference]).await;
+                if let Err(e) = database.insert_chat_inferences(&[chat_inference]).await {
+                    tracing::error!("Failed to write chat inference to database: {e}");
+                }
             }
             InferenceResult::Json(result) => {
                 let stored_input = input.clone().into_stored_input();
                 let json_inference =
                     JsonInferenceDatabaseInsert::new(result, Some(stored_input), metadata);
-                let _ = database.insert_json_inferences(&[json_inference]).await;
+                if let Err(e) = database.insert_json_inferences(&[json_inference]).await {
+                    tracing::error!("Failed to write json inference to database: {e}");
+                }
             }
         }
     }));
@@ -2214,15 +2265,16 @@ mod tests {
             aggregated_response: None,
         });
         let raw_request = "raw request".to_string();
+        let input = Arc::new(LazyResolvedInput {
+            messages: vec![],
+            system: None,
+        });
         let inference_metadata = InferenceMetadata {
             function_name: "test_function".to_string(),
             variant_name: "test_variant".to_string(),
             episode_id: Uuid::now_v7(),
             inference_id: Uuid::now_v7(),
-            input: Arc::new(LazyResolvedInput {
-                messages: vec![],
-                system: None,
-            }),
+            storage_input: input,
             dryrun: false,
             inference_params: InferenceParams::default(),
             start_time: Instant::now(),
@@ -2286,15 +2338,16 @@ mod tests {
             finish_reason: Some(FinishReason::Stop),
             aggregated_response: None,
         });
+        let input = Arc::new(LazyResolvedInput {
+            messages: vec![],
+            system: None,
+        });
         let inference_metadata = InferenceMetadata {
             function_name: "test_function".to_string(),
             variant_name: "test_variant".to_string(),
             inference_id: Uuid::now_v7(),
             episode_id: Uuid::now_v7(),
-            input: Arc::new(LazyResolvedInput {
-                messages: vec![],
-                system: None,
-            }),
+            storage_input: input,
             dryrun: false,
             inference_params: InferenceParams::default(),
             start_time: Instant::now(),
@@ -2684,15 +2737,16 @@ mod tests {
 
     /// Helper to create an InferenceMetadata for testing
     fn create_test_metadata() -> InferenceMetadata {
+        let input = Arc::new(LazyResolvedInput {
+            messages: vec![],
+            system: None,
+        });
         InferenceMetadata {
             function_name: "test_function".to_string(),
             variant_name: "test_variant".to_string(),
             episode_id: Uuid::now_v7(),
             inference_id: Uuid::now_v7(),
-            input: Arc::new(LazyResolvedInput {
-                messages: vec![],
-                system: None,
-            }),
+            storage_input: input,
             dryrun: false,
             inference_params: InferenceParams::default(),
             start_time: Instant::now(),

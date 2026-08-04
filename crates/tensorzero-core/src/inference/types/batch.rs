@@ -370,6 +370,19 @@ impl TryFrom<BatchChatCompletionParamsWithSize> for Vec<ChatCompletionInferenceP
             .into());
         }
 
+        if let Some(stop_sequences) = &stop_sequences
+            && stop_sequences.len() != num_inferences
+        {
+            return Err(ErrorDetails::InvalidRequest {
+                message: format!(
+                    "stop_sequences vector length ({}) does not match number of inferences ({})",
+                    stop_sequences.len(),
+                    num_inferences
+                ),
+            }
+            .into());
+        }
+
         if let Some(reasoning_effort) = &reasoning_effort
             && reasoning_effort.len() != num_inferences
         {
@@ -511,6 +524,7 @@ impl TryFrom<BatchOutputSchemasWithSize> for Vec<Option<Value>> {
 
 #[cfg(test)]
 mod tests {
+    use googletest::prelude::*;
     use uuid::Timestamp;
 
     use super::*;
@@ -709,5 +723,49 @@ mod tests {
         let batch_output_schemas =
             Vec::<Option<JSONSchema>>::try_from(batch_output_schemas_with_size).unwrap();
         assert_eq!(batch_output_schemas.len(), 3);
+    }
+
+    #[gtest]
+    fn test_batch_stop_sequences_length_validation() {
+        // Correct length: stop sequences are distributed per inference
+        let batch_inference_params_with_size = BatchInferenceParamsWithSize(
+            BatchInferenceParams {
+                chat_completion: BatchChatCompletionInferenceParams {
+                    stop_sequences: Some(vec![vec!["stop".to_string()], vec!["end".to_string()]]),
+                    ..Default::default()
+                },
+            },
+            2,
+        );
+        let inference_params = Vec::<InferenceParams>::try_from(batch_inference_params_with_size)
+            .expect("matching stop_sequences length should be accepted");
+        expect_that!(
+            inference_params[0].chat_completion.stop_sequences,
+            eq(&Some(vec!["stop".to_string()]))
+        );
+        expect_that!(
+            inference_params[1].chat_completion.stop_sequences,
+            eq(&Some(vec!["end".to_string()]))
+        );
+
+        // Wrong length: must be rejected like every other per-inference param
+        let batch_inference_params_with_size = BatchInferenceParamsWithSize(
+            BatchInferenceParams {
+                chat_completion: BatchChatCompletionInferenceParams {
+                    stop_sequences: Some(vec![vec!["stop".to_string()]]),
+                    ..Default::default()
+                },
+            },
+            3,
+        );
+        let err = Vec::<InferenceParams>::try_from(batch_inference_params_with_size)
+            .expect_err("mismatched stop_sequences length should be rejected");
+        let ErrorDetails::InvalidRequest { message } = err.get_details() else {
+            panic!("Expected InvalidRequest error, got {err:?}");
+        };
+        expect_that!(
+            message.as_str(),
+            eq("stop_sequences vector length (1) does not match number of inferences (3)")
+        );
     }
 }

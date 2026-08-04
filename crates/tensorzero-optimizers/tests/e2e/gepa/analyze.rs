@@ -47,6 +47,9 @@ pub fn create_test_function_config() -> FunctionConfig {
         experimentation:
             tensorzero_core::experimentation::ExperimentationConfigWithNamespaces::default(),
         evaluators: HashMap::new(),
+
+        pii_redaction: None,
+        pii_redactor: std::sync::OnceLock::new(),
     })
 }
 
@@ -75,6 +78,9 @@ pub fn create_test_json_function_config() -> FunctionConfig {
         experimentation:
             tensorzero_core::experimentation::ExperimentationConfigWithNamespaces::default(),
         evaluators: std::collections::HashMap::new(),
+
+        pii_redaction: None,
+        pii_redactor: std::sync::OnceLock::new(),
     })
 }
 
@@ -127,6 +133,9 @@ pub fn create_test_function_config_with_schemas() -> FunctionConfig {
         experimentation:
             tensorzero_core::experimentation::ExperimentationConfigWithNamespaces::default(),
         evaluators: HashMap::new(),
+
+        pii_redaction: None,
+        pii_redactor: std::sync::OnceLock::new(),
     })
 }
 
@@ -192,6 +201,9 @@ pub fn create_test_function_config_with_static_tools() -> (
         experimentation:
             tensorzero_core::experimentation::ExperimentationConfigWithNamespaces::default(),
         evaluators: HashMap::new(),
+
+        pii_redaction: None,
+        pii_redactor: std::sync::OnceLock::new(),
     });
 
     // Create static_tools HashMap

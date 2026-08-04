@@ -842,7 +842,7 @@ pub(crate) fn generate_list_inferences_sql(
             // Otherwise, the LIMIT will select rows based on the physical table ordering
             // (function_name, variant_name, episode_id), not the user's requested ordering
             // (e.g., timestamp DESC), resulting in incorrect results.
-            let inner_limit = opts.limit + opts.offset;
+            let inner_limit = u64::from(opts.limit) + u64::from(opts.offset);
 
             let inner_limit_param_placeholder = add_parameter(
                 inner_limit,

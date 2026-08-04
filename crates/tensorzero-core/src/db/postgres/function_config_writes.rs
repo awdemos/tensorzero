@@ -13,9 +13,9 @@ use tensorzero_stored_config::{
     StoredLLMJudgeDiclVariantConfig, StoredLLMJudgeIncludeConfig, StoredLLMJudgeInputFormat,
     StoredLLMJudgeMixtureOfNVariantConfig, StoredLLMJudgeOptimize, StoredLLMJudgeOutputType,
     StoredLLMJudgeVariantConfig, StoredLLMJudgeVariantInfo, StoredMixtureOfNVariantConfig,
-    StoredRegexConfig, StoredRetryConfig, StoredStaticExperimentationConfig, StoredTimeoutsConfig,
-    StoredToolChoice, StoredToolUseConfig, StoredTypescriptJudgeConfig, StoredVariantConfig,
-    StoredVariantRef, StoredVariantVersionConfig,
+    StoredPiiRedactionConfig, StoredPiiRedactionTarget, StoredRegexConfig, StoredRetryConfig,
+    StoredStaticExperimentationConfig, StoredTimeoutsConfig, StoredToolChoice, StoredToolUseConfig,
+    StoredTypescriptJudgeConfig, StoredVariantConfig, StoredVariantRef, StoredVariantVersionConfig,
 };
 use uuid::Uuid;
 
@@ -36,6 +36,7 @@ use crate::experimentation::{
     UninitializedExperimentationConfig, UninitializedExperimentationConfigWithNamespaces,
     track_and_stop::UninitializedTrackAndStopExperimentationConfig,
 };
+use crate::pii::{PiiRedactionConfig, PiiRedactionTarget};
 use crate::utils::retries::RetryConfig;
 use crate::variant::chat_completion::{
     UninitializedChatCompletionConfig, UninitializedInputWrappers,
@@ -659,6 +660,19 @@ fn collect_llm_judge_files(
     }
 }
 
+fn pii_redaction_config_into_stored(
+    config: Option<&PiiRedactionConfig>,
+) -> Option<StoredPiiRedactionConfig> {
+    config.map(|config| StoredPiiRedactionConfig {
+        apply_to: match config.apply_to {
+            PiiRedactionTarget::Upstream => StoredPiiRedactionTarget::Upstream,
+            PiiRedactionTarget::Storage => StoredPiiRedactionTarget::Storage,
+            PiiRedactionTarget::Both => StoredPiiRedactionTarget::Both,
+        },
+        patterns: config.patterns.clone(),
+    })
+}
+
 fn convert_function_config(
     config: &UninitializedFunctionConfig,
     file_version_ids: &HashMap<String, Uuid>,
@@ -696,6 +710,7 @@ fn convert_function_config(
                     .as_ref()
                     .map(StoredExperimentationConfigWithNamespaces::from),
                 evaluators: Some(convert_evaluators(&config.evaluators, file_version_ids)?),
+                pii_redaction: pii_redaction_config_into_stored(config.pii_redaction.as_ref()),
             }))
         }
         UninitializedFunctionConfig::Json(config) => {
@@ -731,6 +746,7 @@ fn convert_function_config(
                     .as_ref()
                     .map(StoredExperimentationConfigWithNamespaces::from),
                 evaluators: Some(convert_evaluators(&config.evaluators, file_version_ids)?),
+                pii_redaction: pii_redaction_config_into_stored(config.pii_redaction.as_ref()),
             }))
         }
     }
@@ -1583,6 +1599,7 @@ mod tests {
             description: None,
             experimentation: None,
             evaluators: Some(BTreeMap::new()),
+            pii_redaction: None,
         });
         let error = validate_function_config_refs(&config, &HashSet::new(), &HashSet::new())
             .expect_err("unknown variant refs should fail");
