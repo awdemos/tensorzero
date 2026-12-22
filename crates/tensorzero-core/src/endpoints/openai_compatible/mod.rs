@@ -7,15 +7,17 @@
 pub mod chat_completions;
 pub mod embeddings;
 pub mod error;
+pub mod models;
 pub mod types;
 
 pub use error::{OpenAICompatibleError, OpenAIStructuredJson};
 
 use chat_completions::chat_completions_handler;
 use embeddings::embeddings_handler;
+use models::openai_models_handler;
 
 use axum::Router;
-use axum::routing::post;
+use axum::routing::{get, post};
 
 use crate::endpoints::RouteHandlers;
 #[expect(
@@ -38,6 +40,7 @@ pub fn build_openai_compatible_routes() -> RouteHandlers {
                 post(chat_completions_handler),
             ),
             ("/openai/v1/embeddings", post(embeddings_handler)),
+            ("/openai/v1/models", get(openai_models_handler)),
         ],
     }
 }
