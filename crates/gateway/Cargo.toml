@@ -57,6 +57,7 @@ futures = { workspace = true }
 secrecy = { workspace = true }
 uuid = { workspace = true }
 tensorzero-unsafe-helpers = { path = "../tensorzero-unsafe-helpers" }
+tower = { version = "0.5", features = ["util"] }
 flate2 = "1.1.8"
 zstd = "0.13.3"
 brotli = "8.0.2"

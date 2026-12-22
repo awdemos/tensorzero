@@ -484,15 +484,16 @@ fn create_auth_cache_from_config(config: &Config) -> Option<Cache<String, AuthRe
         return None;
     }
 
-    Some(
-        Cache::builder()
-            .time_to_live(Duration::from_millis(
-                cache_config
-                    .ttl_ms
-                    .unwrap_or_else(default_gateway_auth_cache_ttl_ms),
-            ))
-            .build(),
-    )
+    Some(tensorzero_auth::cache::build_auth_cache(
+        Duration::from_millis(
+            cache_config
+                .ttl_ms
+                .unwrap_or_else(default_gateway_auth_cache_ttl_ms),
+        ),
+        // Bound the cache so API-key spray cannot grow it without limit or
+        // amplify into unbounded Postgres lookups (adversarial review F4).
+        tensorzero_auth::cache::DEFAULT_AUTH_CACHE_MAX_CAPACITY,
+    ))
 }
 
 impl GatewayHandle {

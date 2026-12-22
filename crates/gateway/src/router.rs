@@ -3,6 +3,10 @@
 //! This module builds the final Axum router with all layers (auth, tracing, metrics)
 //! and defines authentication and version header middlewares.
 
+use crate::rate_limit::{
+    PerKeyRateLimiter, RATE_LIMIT_RPM_ENV, RateLimitMiddlewareState, RateLimitMiddlewareStateInner,
+    parse_rate_limit_rpm, rate_limit_middleware,
+};
 use crate::routes::build_api_routes;
 use axum::{
     Router,
@@ -12,8 +16,11 @@ use axum::{
 };
 use http_body_util::{BodyStream, StreamBody};
 use metrics_exporter_prometheus::PrometheusHandle;
+use secrecy::{ExposeSecret, SecretString};
 use std::sync::Arc;
-use tensorzero_auth::middleware::TensorzeroAuthMiddlewareStateInner;
+use tensorzero_auth::middleware::{
+    AdminAuthMiddlewareState, AdminAuthMiddlewareStateInner, TensorzeroAuthMiddlewareStateInner,
+};
 use tensorzero_core::observability::TracerWrapper;
 use tensorzero_core::observability::request_logging::InFlightRequestsData;
 #[expect(
@@ -66,6 +73,21 @@ pub async fn build_axum_router(
 
     let config = app_state.config().load();
     if config.gateway.auth.enabled {
+        // Per-API-key rate limiting on customer routes (adversarial review
+        // F3). This layer is applied *before* the tenant auth layer below, so
+        // it runs *inside* it: only requests that already passed API-key auth
+        // carry the extension this middleware keys on.
+        let rate_limit_rpm =
+            parse_rate_limit_rpm(std::env::var(RATE_LIMIT_RPM_ENV).ok().as_deref())
+                .map_err(|message| Error::new(ErrorDetails::Config { message }))?;
+        router = router.layer(middleware::from_fn_with_state(
+            RateLimitMiddlewareState::new(RateLimitMiddlewareStateInner {
+                limiter: PerKeyRateLimiter::new(rate_limit_rpm),
+                base_path: (!base_path.is_empty()).then(|| base_path.to_string()),
+            }),
+            rate_limit_middleware,
+        ));
+
         let state = TensorzeroAuthMiddlewareState::new(TensorzeroAuthMiddlewareStateInner {
             unauthenticated_routes: UNAUTHENTICATED_ROUTES,
             auth_cache: app_state.auth_cache.clone(),
@@ -80,6 +102,28 @@ pub async fn build_axum_router(
         router = router.layer(middleware::from_fn_with_state(
             state,
             tensorzero_auth::middleware::tensorzero_auth_middleware,
+        ));
+
+        // Operator gate for `/internal` routes (adversarial review F2). This
+        // layer is applied *after* the tenant auth layer, so it runs *before*
+        // it: the operator token is never validated as a tenant API key, and
+        // tenant API keys get a 403 on `/internal` before any admin handler
+        // (or the tenant-key database lookup) runs. Fails closed when
+        // `TENSORZERO_ADMIN_TOKEN` is unset: `/internal` is then disabled
+        // entirely, with no open fallback.
+        let admin_token = read_admin_token();
+        if admin_token.is_none() {
+            tracing::warn!(
+                "`{ADMIN_TOKEN_ENV}` is not set: all /internal routes are disabled (403)."
+            );
+        }
+        router = router.layer(middleware::from_fn_with_state(
+            AdminAuthMiddlewareState::new(AdminAuthMiddlewareStateInner {
+                admin_token,
+                base_path: (!base_path.is_empty()).then(|| base_path.to_string()),
+                protected_prefixes: ADMIN_PROTECTED_PREFIXES,
+            }),
+            tensorzero_auth::middleware::admin_auth_middleware,
         ));
     }
 
@@ -112,6 +156,26 @@ pub async fn build_axum_router(
 /// to accidentally skip running authentication on a route, especially if we later refactor
 /// how we build up our router.
 const UNAUTHENTICATED_ROUTES: &[&str] = &["/status", "/health", "/internal/autopilot/status"];
+
+/// Environment variable holding the operator token required by the routes in
+/// [`ADMIN_PROTECTED_PREFIXES`]. Tenant API keys are never accepted there.
+const ADMIN_TOKEN_ENV: &str = "TENSORZERO_ADMIN_TOKEN";
+
+/// Route prefixes (relative to the base path) that only the operator token can
+/// reach. Note this includes `/internal/autopilot/status` (listed in
+/// [`UNAUTHENTICATED_ROUTES`]): the admin gate fails closed ahead of tenant
+/// auth, so an unset token closes all of `/internal`, no exceptions.
+const ADMIN_PROTECTED_PREFIXES: &[&str] = &["/internal"];
+
+/// Reads the operator token from the environment. Unset or blank yields
+/// `None`, which makes the admin gate reject every protected route
+/// (fail-closed; there is no open fallback).
+fn read_admin_token() -> Option<SecretString> {
+    std::env::var(ADMIN_TOKEN_ENV)
+        .ok()
+        .map(SecretString::from)
+        .filter(|token| !token.expose_secret().trim().is_empty())
+}
 
 /// This middleware spawns all non-'safe' (e.g. non GET/HEAD/OPTIONS) requests on a new tokio task,
 /// and awaits the task completion. This prevents the handler future from getting dropped if

@@ -25,6 +25,7 @@ ts-rs.workspace = true
 [dev-dependencies]
 googletest = { workspace = true }
 http = { workspace = true }
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true
