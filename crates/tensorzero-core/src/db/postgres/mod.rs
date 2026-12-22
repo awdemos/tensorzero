@@ -404,11 +404,26 @@ pub async fn manual_run_postgres_migrations_with_url(postgres_url: &str) -> Resu
 
     // Run durable migrations to create the durable schema,
     // which is required by some tensorzero-core migrations.
-    durable::MIGRATOR.run(&pool).await.map_err(|e| {
-        Error::new(ErrorDetails::PostgresMigration {
-            message: format!("Failed to run durable migrations: {e}"),
-        })
-    })?;
+    // Regicide fork: the pinned durable rev (b5f2664) cannot apply on a
+    // fresh database ("function current_time already exists" — its
+    // initial_setup.sql executes through raw sqlx with unfilled format
+    // placeholders). The durable task queue backs only the operator-only
+    // evaluations/autopilot extras, so operators may skip it with
+    // TENSORZERO_SKIP_DURABLE_MIGRATIONS=1; the dependent core migration
+    // below is schema-aware when skipped. Default (unset) keeps upstream
+    // behavior.
+    if std::env::var("TENSORZERO_SKIP_DURABLE_MIGRATIONS").as_deref() == Ok("1") {
+        tracing::warn!(
+            "TENSORZERO_SKIP_DURABLE_MIGRATIONS=1: durable schema not created; \
+             evaluations/autopilot queues unavailable"
+        );
+    } else {
+        durable::MIGRATOR.run(&pool).await.map_err(|e| {
+            Error::new(ErrorDetails::PostgresMigration {
+                message: format!("Failed to run durable migrations: {e}"),
+            })
+        })?;
+    }
     make_migrator().run(&pool).await.map_err(|e| {
         Error::new(ErrorDetails::PostgresMigration {
             message: e.to_string(),
