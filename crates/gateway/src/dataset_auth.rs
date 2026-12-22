@@ -1,22 +1,21 @@
-//! Operator gate for destructive dataset operations.
+//! Operator gate for the dataset surface.
 //!
-//! Adversarial review M2 (ABUSE): the dataset mutation routes
-//! (`DELETE /v1/datasets/{name}`, `PATCH .../datapoints`,
-//! `PATCH .../datapoints/metadata`) carry no ownership information — dataset
-//! rows have no organization column — so any authenticated tenant could
-//! delete or mutate any dataset by name. Until datasets carry an ownership
-//! column, destructive dataset operations are restricted to the operator
-//! token (`TENSORZERO_ADMIN_TOKEN`, see `tensorzero_auth::middleware`):
+//! Adversarial review M2 + wave-5 open item: dataset rows carry no
+//! ownership column — no organization field exists — so ANY tenant-keyed
+//! dataset route leaks cross-tenant: reads expose other tenants' datapoints,
+//! and `POST` create on an existing name overwrites it. Until datasets carry
+//! an ownership column, the entire dataset surface is operator-only
+//! (`TENSORZERO_ADMIN_TOKEN`, see `tensorzero_auth::middleware`):
 //!
 //! - Requests marked [`AdminAuthorized`] (valid operator token) pass through.
-//! - Requests carrying a tenant API key are rejected with 403 on
-//!   `DELETE`/`PATCH` dataset routes.
+//! - Requests carrying a tenant API key are rejected with 403 on every
+//!   dataset route.
 //! - Requests with neither extension (gateway running without auth,
 //!   single-tenant mode) pass through unchanged.
 //!
-//! Non-destructive dataset routes (`POST` create/list/get datapoints) remain
-//! available to tenant keys; note that dataset *contents* are not yet
-//! tenant-scoped on those routes either.
+//! The product surface for customers is chat completions and embeddings;
+//! datasets/evals are operator tooling. If a per-tenant dataset feature ever
+//! ships, add an ownership column first and revisit this gate.
 //!
 //! This middleware is applied as a layer on the dataset router only
 //! (see `routes::external::build_datasets_routes`), so it never sees
@@ -24,35 +23,34 @@
 
 use axum::{
     Json,
-    http::{Method, StatusCode},
+    http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use serde_json::json;
 use tensorzero_auth::middleware::{AdminAuthorized, RequestApiKeyExtension};
 
-const DATASET_MUTATION_FORBIDDEN_MESSAGE: &str =
-    "Dataset deletion and modification require the operator token";
+const DATASET_FORBIDDEN_MESSAGE: &str =
+    "The dataset surface is operator-only; tenant keys are rejected";
 
-/// Gates destructive (`DELETE`/`PATCH`) dataset routes to the operator token.
+/// Gates the entire dataset surface to the operator token.
 /// See the module docs for the policy.
 #[axum::debug_middleware]
 pub async fn dataset_auth_middleware(request: axum::extract::Request, next: Next) -> Response {
-    // Operator token: allowed to mutate any dataset.
+    // Operator token: allowed to use the dataset surface.
     if request.extensions().get::<AdminAuthorized>().is_some() {
         return next.run(request).await;
     }
-    // Tenant API key: destructive dataset mutations are operator-only.
-    let is_destructive = matches!(*request.method(), Method::DELETE | Method::PATCH);
-    if is_destructive
-        && request
-            .extensions()
-            .get::<RequestApiKeyExtension>()
-            .is_some()
+    // Tenant API key: every dataset route is operator-only (no ownership
+    // column exists, so any tenant access is cross-tenant).
+    if request
+        .extensions()
+        .get::<RequestApiKeyExtension>()
+        .is_some()
     {
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": DATASET_MUTATION_FORBIDDEN_MESSAGE })),
+            Json(json!({ "error": DATASET_FORBIDDEN_MESSAGE })),
         )
             .into_response();
     }
@@ -64,7 +62,7 @@ pub async fn dataset_auth_middleware(request: axum::extract::Request, next: Next
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, body::Body, extract::Request, middleware};
+    use axum::{Router, body::Body, extract::Request, http::Method, middleware};
     use futures::executor::block_on;
     use googletest::prelude::*;
     use secrecy::SecretString;
@@ -150,7 +148,7 @@ mod tests {
         let body = block_on(response_body(response));
         assert_that!(
             body,
-            contains_substring(DATASET_MUTATION_FORBIDDEN_MESSAGE.to_string())
+            contains_substring(DATASET_FORBIDDEN_MESSAGE.to_string())
         );
     }
 
@@ -166,16 +164,16 @@ mod tests {
     }
 
     #[gtest]
-    fn tenant_key_may_still_create_and_read_datapoints() {
-        // Non-destructive dataset routes stay open to tenant keys (M2 scope:
-        // delete/patch only).
+    fn tenant_key_cannot_create_or_read_datapoints() {
+        // Wave-5 decision: the dataset surface is operator-only (no
+        // ownership column => any tenant access is cross-tenant).
         let app = dataset_router();
         let response = block_on(app.oneshot(tenant_key_request(
             Method::POST,
             "/v1/datasets/some_dataset/datapoints",
         )))
         .unwrap();
-        assert_that!(response.status(), eq(StatusCode::OK));
+        assert_that!(response.status(), eq(StatusCode::FORBIDDEN));
     }
 
     #[gtest]

@@ -204,9 +204,33 @@ fn rate_limit_error_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use googletest::prelude::*;
+
+    #[gtest]
+    fn idle_buckets_evicted_past_cap() {
+        // R6: buckets for keys idle >10min must not pin the map forever.
+        let limiter = PerKeyRateLimiter::new(60);
+        for i in 0..=BUCKET_MAP_MAX {
+            assert!(limiter.check(&format!("k{i}")).is_ok());
+        }
+        {
+            let mut buckets = limiter.buckets.lock().unwrap();
+            let past = Instant::now() - std::time::Duration::from_secs(700);
+            for b in buckets.values_mut() {
+                b.last_refill = past;
+            }
+        }
+        assert!(limiter.check("fresh-key").is_ok());
+        let buckets = limiter.buckets.lock().unwrap();
+        // The 4097 stale buckets were evicted; "fresh-key" plus whatever
+        // survived stays under the cap.
+        assert_that!(buckets.len(), lt(BUCKET_MAP_MAX));
+        assert!(buckets.contains_key("fresh-key"));
+        assert!(!buckets.contains_key("k0"));
+    }
+
     use axum::{Router, body::Body, http::Method, middleware, routing::post};
     use futures::executor::block_on;
-    use googletest::prelude::*;
     use secrecy::SecretString;
     use std::sync::Arc as StdArc;
     use tensorzero_auth::{key::TensorZeroApiKey, postgres::KeyInfo};

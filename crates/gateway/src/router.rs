@@ -165,7 +165,10 @@ const ADMIN_TOKEN_ENV: &str = "TENSORZERO_ADMIN_TOKEN";
 /// reach. Note this includes `/internal/autopilot/status` (listed in
 /// [`UNAUTHENTICATED_ROUTES`]): the admin gate fails closed ahead of tenant
 /// auth, so an unset token closes all of `/internal`, no exceptions.
-const ADMIN_PROTECTED_PREFIXES: &[&str] = &["/internal"];
+/// `/mcp` is operator-only too (wave-5 decision): the MCP surface is
+/// operator tooling, undocumented for customers, and carries no tenant
+/// scoping of its own.
+const ADMIN_PROTECTED_PREFIXES: &[&str] = &["/internal", "/mcp"];
 
 /// Reads the operator token from the environment. Unset or blank yields
 /// `None`, which makes the admin gate reject every protected route
