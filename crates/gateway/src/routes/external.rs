@@ -10,13 +10,15 @@
 )]
 
 use axum::{
-    Router,
+    Router, middleware,
     routing::{delete, get, patch, post},
 };
 use metrics_exporter_prometheus::PrometheusHandle;
 use tensorzero_core::endpoints::openai_compatible::build_openai_compatible_routes;
 use tensorzero_core::observability::OtelEnabledRoutes;
 use tensorzero_core::{endpoints, utils::gateway::SwappableAppStateData};
+
+use crate::dataset_auth::dataset_auth_middleware;
 
 /// Defines routes that should have top-level OpenTelemetry HTTP spans created
 /// All of these routes will have a span named `METHOD <ROUTE>` (e.g. `POST /batch_inference/{batch_id}`)
@@ -69,6 +71,11 @@ pub fn build_non_otel_enabled_routes(
 /// This function builds the public routes for observability.
 ///
 /// IMPORTANT: Add internal routes to `internal.rs` instead.
+///
+/// These routes require a tenant API key (or the operator token) like every
+/// other non-unauthenticated route, and the handlers scope results to the
+/// calling tenant's own inferences (adversarial review M1); see
+/// `endpoints::stored_inferences::v1`.
 fn build_observability_routes() -> Router<SwappableAppStateData> {
     Router::new()
         .route(
@@ -84,6 +91,10 @@ fn build_observability_routes() -> Router<SwappableAppStateData> {
 /// This function builds the public routes for datasets.
 ///
 /// IMPORTANT: Add internal routes to `internal.rs` instead.
+///
+/// Destructive routes (`DELETE`/`PATCH`) are gated to the operator token by
+/// [`dataset_auth_middleware`] (adversarial review M2): dataset rows carry no
+/// ownership column, so tenant API keys may not delete or mutate datasets.
 fn build_datasets_routes() -> Router<SwappableAppStateData> {
     Router::new()
         .route(
@@ -117,6 +128,7 @@ fn build_datasets_routes() -> Router<SwappableAppStateData> {
             "/v1/datasets/get_datapoints",
             post(endpoints::datasets::v1::get_datapoints_handler),
         )
+        .layer(middleware::from_fn(dataset_auth_middleware))
 }
 
 /// This function builds the public routes for optimization.

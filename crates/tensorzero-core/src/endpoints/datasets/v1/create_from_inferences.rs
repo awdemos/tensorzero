@@ -1,13 +1,18 @@
 use std::collections::HashSet;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
+use tensorzero_auth::middleware::{
+    AdminAuthorized, RequestApiKeyExtension, RequestTenantScope, request_tenant_scope,
+};
+use tensorzero_types::inference_filters::InferenceFilter;
 use tracing::instrument;
 
 use crate::config::Config;
 use crate::db::datasets::DatasetQueries;
 use crate::db::inferences::{InferenceOutputSource, InferenceQueries, ListInferencesParams};
 use crate::endpoints::datasets::validate_dataset_name;
+use crate::endpoints::stored_inferences::v1::get_inferences::tenant_scope_filter;
 use crate::error::{Error, ErrorDetails};
 use crate::stored_inference::{StoredInference, StoredInferenceDatabase};
 use crate::utils::gateway::{AppState, StructuredJson};
@@ -19,15 +24,32 @@ use super::types::{
 
 /// Handler for the POST `/v1/datasets/{dataset_id}/from_inferences` endpoint.
 /// Creates datapoints from inferences based on either specific inference IDs or an inference query.
+///
+/// Tenant-scoped (adversarial review M1): callers authenticated with a tenant
+/// API key can only build datasets from their own inferences; the operator
+/// token and auth-less deployments see everything.
 #[instrument(name = "datasets.v1.create_from_inferences", skip(app_state, request))]
 pub async fn create_from_inferences_handler(
     State(app_state): AppState,
+    api_key_ext: Option<axum::extract::Extension<RequestApiKeyExtension>>,
+    admin_ext: Option<Extension<AdminAuthorized>>,
     Path(dataset_name): Path<String>,
     StructuredJson(request): StructuredJson<CreateDatapointsFromInferenceRequest>,
 ) -> Result<Json<CreateDatapointsResponse>, Error> {
     let database = app_state.get_delegating_database();
-    let response =
-        create_from_inferences(&app_state.config, &database, dataset_name, request).await?;
+    let api_key_public_id = match request_tenant_scope(api_key_ext.as_deref(), admin_ext.as_deref())
+    {
+        RequestTenantScope::Unrestricted => None,
+        RequestTenantScope::Scoped { public_id } => Some(public_id),
+    };
+    let response = create_from_inferences_with_tenant_scope(
+        &app_state.config,
+        &database,
+        dataset_name,
+        request,
+        api_key_public_id.as_deref(),
+    )
+    .await?;
 
     Ok(Json(response))
 }
@@ -42,10 +64,23 @@ pub async fn create_from_inferences(
     dataset_name: String,
     request: CreateDatapointsFromInferenceRequest,
 ) -> Result<CreateDatapointsResponse, Error> {
+    create_from_inferences_with_tenant_scope(config, database, dataset_name, request, None).await
+}
+
+/// Like [`create_from_inferences`], but when `api_key_public_id` is `Some`,
+/// restricts the inference query to inferences written by that tenant API key
+/// (adversarial review M1).
+pub async fn create_from_inferences_with_tenant_scope(
+    config: &Config,
+    database: &(impl InferenceQueries + DatasetQueries),
+    dataset_name: String,
+    request: CreateDatapointsFromInferenceRequest,
+    api_key_public_id: Option<&str>,
+) -> Result<CreateDatapointsResponse, Error> {
     validate_dataset_name(&dataset_name)?;
 
     // Build list_inferences_params based on request type
-    let (list_inferences_params, datapoint_output_source) = match &request.params {
+    let (mut list_inferences_params, datapoint_output_source) = match &request.params {
         CreateDatapointsFromInferenceRequestParams::InferenceIds {
             inference_ids,
             output_source,
@@ -76,6 +111,18 @@ pub async fn create_from_inferences(
             (params, output_source)
         }
     };
+
+    // Tenant scoping: AND the caller's key tag filter with any query filters
+    // the request carried.
+    let scope_filter = api_key_public_id.map(tenant_scope_filter);
+    let scoped_filters = match (scope_filter, list_inferences_params.filters) {
+        (Some(scope), Some(caller_filters)) => Some(InferenceFilter::And {
+            children: vec![scope, caller_filters.clone()],
+        }),
+        (Some(scope), None) => Some(scope),
+        (None, caller_filters) => caller_filters.cloned(),
+    };
+    list_inferences_params.filters = scoped_filters.as_ref();
 
     // Step 1: Query inferences
     let inferences: Vec<StoredInference> = database
@@ -663,6 +710,63 @@ mod tests {
             &mock_clickhouse,
             "test_dataset".to_string(),
             request,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.ids.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_create_from_inferences_tenant_scope_restricts_to_caller_tag() {
+        let config = create_test_config();
+
+        let id = Uuid::now_v7();
+        let inference = create_test_inference(id);
+
+        let mut mock_clickhouse = MockClickHouseConnectionInfo::new();
+        mock_clickhouse
+            .inference_queries
+            .expect_list_inferences()
+            .withf(|_, params| {
+                // Tenant-scoped callers can only build datasets from their own
+                // inferences (adversarial review M1): the query must carry the
+                // `tensorzero::api_key_public_id` tag filter.
+                let Some(filter) = params.filters else {
+                    panic!("Expected a tenant scope filter, got none");
+                };
+                let InferenceFilter::Tag(tag_filter) = filter else {
+                    panic!("Expected a tag filter, got {filter:?}");
+                };
+                assert_eq!(tag_filter.key, "tensorzero::api_key_public_id");
+                assert_eq!(tag_filter.value, "key-public-id");
+                assert_eq!(tag_filter.comparison_operator, TagComparisonOperator::Equal);
+                true
+            })
+            .times(1)
+            .returning(move |_, _| {
+                let inf = inference.clone();
+                Box::pin(async move { Ok(vec![inf]) })
+            });
+        mock_clickhouse
+            .dataset_queries
+            .expect_insert_datapoints()
+            .times(1)
+            .returning(|_| Box::pin(async move { Ok(1) }));
+
+        let request = CreateDatapointsFromInferenceRequest {
+            params: CreateDatapointsFromInferenceRequestParams::InferenceIds {
+                inference_ids: vec![id],
+                output_source: None,
+            },
+        };
+
+        let result = create_from_inferences_with_tenant_scope(
+            &config,
+            &mock_clickhouse,
+            "test_dataset".to_string(),
+            request,
+            Some("key-public-id"),
         )
         .await
         .unwrap();

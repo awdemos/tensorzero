@@ -1,24 +1,59 @@
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Extension, State};
+use tensorzero_auth::middleware::{
+    AdminAuthorized, RequestApiKeyExtension, RequestTenantScope, request_tenant_scope,
+};
+use tensorzero_types::inference_filters::{InferenceFilter, TagComparisonOperator, TagFilter};
 use tracing::instrument;
 
 use crate::config::Config;
 use crate::db::inferences::{InferenceQueries, ListInferencesParams};
+use crate::endpoints::inference::API_KEY_PUBLIC_ID_TAG;
 use crate::error::Error;
 use crate::stored_inference::StoredInferenceDatabase;
 use crate::utils::gateway::{AppState, StructuredJson};
 
 use super::types::{GetInferencesRequest, GetInferencesResponse, ListInferencesRequest};
 
+/// Builds the tag filter that restricts inferences to those written by
+/// `api_key_public_id`.
+///
+/// Inference rows carry no organization column, so the
+/// `tensorzero::api_key_public_id` tag recorded at inference time is the
+/// per-tenant ownership marker (adversarial review M1). Limitation: inferences
+/// written before this tag existed, or without an authenticated tenant key
+/// (auth-less deployments, internal requests), are only visible to callers
+/// running unscoped (operators or single-tenant mode).
+pub(crate) fn tenant_scope_filter(api_key_public_id: &str) -> InferenceFilter {
+    InferenceFilter::Tag(TagFilter {
+        key: API_KEY_PUBLIC_ID_TAG.to_string(),
+        value: api_key_public_id.to_string(),
+        comparison_operator: TagComparisonOperator::Equal,
+    })
+}
+
 /// Handler for the POST `/v1/inferences/get_inferences` endpoint.
 /// Retrieves specific inferences by their IDs.
+///
+/// Tenant-scoped (adversarial review M1): callers authenticated with a tenant
+/// API key only retrieve inferences written by that key; the operator token
+/// and auth-less deployments see everything.
 #[instrument(name = "inferences.v1.get_inferences", skip(app_state, request))]
 pub async fn get_inferences_handler(
     State(app_state): AppState,
+    api_key_ext: Option<axum::extract::Extension<RequestApiKeyExtension>>,
+    admin_ext: Option<Extension<AdminAuthorized>>,
     StructuredJson(request): StructuredJson<GetInferencesRequest>,
 ) -> Result<Json<GetInferencesResponse>, Error> {
     let database = app_state.get_delegating_database();
-    let response = get_inferences(&app_state.config, &database, request).await?;
+    let response = match request_tenant_scope(api_key_ext.as_deref(), admin_ext.as_deref()) {
+        RequestTenantScope::Unrestricted => {
+            get_inferences(&app_state.config, &database, request).await?
+        }
+        RequestTenantScope::Scoped { public_id } => {
+            get_inferences_for_api_key(&app_state.config, &database, request, &public_id).await?
+        }
+    };
     Ok(Json(response))
 }
 
@@ -26,6 +61,27 @@ pub async fn get_inferences(
     config: &Config,
     database: &impl InferenceQueries,
     request: GetInferencesRequest,
+) -> Result<GetInferencesResponse, Error> {
+    get_inferences_with_filter(config, database, request, None).await
+}
+
+/// Like [`get_inferences`], but additionally restricts results to inferences
+/// tagged with `tensorzero::api_key_public_id = api_key_public_id`.
+pub async fn get_inferences_for_api_key(
+    config: &Config,
+    database: &impl InferenceQueries,
+    request: GetInferencesRequest,
+    api_key_public_id: &str,
+) -> Result<GetInferencesResponse, Error> {
+    let scope_filter = tenant_scope_filter(api_key_public_id);
+    get_inferences_with_filter(config, database, request, Some(&scope_filter)).await
+}
+
+async fn get_inferences_with_filter(
+    config: &Config,
+    database: &impl InferenceQueries,
+    request: GetInferencesRequest,
+    filter: Option<&InferenceFilter>,
 ) -> Result<GetInferencesResponse, Error> {
     // If no IDs are provided, return an empty response.
     if request.ids.is_empty() {
@@ -37,6 +93,7 @@ pub async fn get_inferences(
         ids: Some(&request.ids),
         function_name: request.function_name.as_deref(),
         output_source: request.output_source,
+        filters: filter,
         limit: u32::MAX,
         offset: 0,
         ..Default::default()
@@ -53,13 +110,27 @@ pub async fn get_inferences(
 
 /// Handler for the POST `/v1/inferences/list_inferences` endpoint.
 /// Lists inferences with optional filtering, pagination, and sorting.
+///
+/// Tenant-scoped (adversarial review M1): callers authenticated with a tenant
+/// API key only list inferences written by that key (the scope filter is ANDed
+/// with any caller-provided filters); the operator token and auth-less
+/// deployments see everything.
 #[instrument(name = "inferences.v1.list_inferences", skip(app_state, request))]
 pub async fn list_inferences_handler(
     State(app_state): AppState,
+    api_key_ext: Option<axum::extract::Extension<RequestApiKeyExtension>>,
+    admin_ext: Option<Extension<AdminAuthorized>>,
     StructuredJson(request): StructuredJson<ListInferencesRequest>,
 ) -> Result<Json<GetInferencesResponse>, Error> {
     let database = app_state.get_delegating_database();
-    let response = list_inferences(&app_state.config, &database, request).await?;
+    let response = match request_tenant_scope(api_key_ext.as_deref(), admin_ext.as_deref()) {
+        RequestTenantScope::Unrestricted => {
+            list_inferences(&app_state.config, &database, request).await?
+        }
+        RequestTenantScope::Scoped { public_id } => {
+            list_inferences_for_api_key(&app_state.config, &database, request, &public_id).await?
+        }
+    };
     Ok(Json(response))
 }
 
@@ -69,7 +140,36 @@ pub async fn list_inferences(
     request: ListInferencesRequest,
 ) -> Result<GetInferencesResponse, Error> {
     let params = request.as_list_inferences_params()?;
-    let inferences_storage = database.list_inferences(config, &params).await?;
+    list_inferences_with_params(config, database, &params).await
+}
+
+/// Like [`list_inferences`], but additionally restricts results to inferences
+/// tagged with `tensorzero::api_key_public_id = api_key_public_id`, ANDed with
+/// any caller-provided filters.
+pub async fn list_inferences_for_api_key(
+    config: &Config,
+    database: &impl InferenceQueries,
+    request: ListInferencesRequest,
+    api_key_public_id: &str,
+) -> Result<GetInferencesResponse, Error> {
+    let mut params = request.as_list_inferences_params()?;
+    let scope_filter = tenant_scope_filter(api_key_public_id);
+    let filters = match params.filters {
+        Some(caller_filters) => InferenceFilter::And {
+            children: vec![scope_filter.clone(), caller_filters.clone()],
+        },
+        None => scope_filter,
+    };
+    params.filters = Some(&filters);
+    list_inferences_with_params(config, database, &params).await
+}
+
+async fn list_inferences_with_params(
+    config: &Config,
+    database: &impl InferenceQueries,
+    params: &ListInferencesParams<'_>,
+) -> Result<GetInferencesResponse, Error> {
+    let inferences_storage = database.list_inferences(config, params).await?;
     let inferences = inferences_storage
         .into_iter()
         .map(StoredInferenceDatabase::into_stored_inference)
@@ -586,5 +686,145 @@ mod tests {
             inference.dispreferred_outputs.is_empty(),
             "Dispreferred outputs should be empty when output_source is 'none'"
         );
+    }
+
+    // ---- Tenant scoping (adversarial review M1) ----
+
+    /// Asserts that `filter` is an equality tag filter on `key`.
+    fn assert_tag_filter(filter: &InferenceFilter, key: &str, value: &str) {
+        let InferenceFilter::Tag(TagFilter {
+            key: filter_key,
+            value: filter_value,
+            comparison_operator,
+        }) = filter
+        else {
+            panic!("Expected a tag filter, got {filter:?}");
+        };
+        assert_eq!(filter_key, key);
+        assert_eq!(filter_value, value);
+        assert_eq!(*comparison_operator, TagComparisonOperator::Equal);
+    }
+
+    #[tokio::test]
+    async fn test_get_inferences_for_api_key_restricts_to_caller_tag() {
+        let config = create_test_config();
+        let id = Uuid::now_v7();
+        let ids = vec![id];
+        let inference = create_test_inference_database(id);
+
+        let mut mock_clickhouse = MockInferenceQueries::new();
+        mock_clickhouse
+            .expect_list_inferences()
+            .withf(move |_, params| {
+                assert_eq!(params.ids, Some(ids.as_slice()));
+                let Some(filter) = params.filters else {
+                    panic!("Expected a tenant scope filter, got none");
+                };
+                assert_tag_filter(filter, API_KEY_PUBLIC_ID_TAG, "key-public-id");
+                true
+            })
+            .times(1)
+            .returning(move |_, _| {
+                let inf = inference.clone();
+                Box::pin(async move { Ok(vec![inf]) })
+            });
+
+        let result = get_inferences_for_api_key(
+            &config,
+            &mock_clickhouse,
+            GetInferencesRequest {
+                ids: vec![id],
+                function_name: None,
+                output_source: InferenceOutputSource::Inference,
+            },
+            "key-public-id",
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.inferences.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_list_inferences_for_api_key_restricts_to_caller_tag() {
+        let config = create_test_config();
+        let id = Uuid::now_v7();
+        let inference = create_test_inference_database(id);
+
+        let mut mock_clickhouse = MockInferenceQueries::new();
+        mock_clickhouse
+            .expect_list_inferences()
+            .withf(|_, params| {
+                // Without caller-provided filters, the tenant scope filter is
+                // the only filter.
+                let Some(filter) = params.filters else {
+                    panic!("Expected a tenant scope filter, got none");
+                };
+                assert_tag_filter(filter, API_KEY_PUBLIC_ID_TAG, "key-public-id");
+                true
+            })
+            .times(1)
+            .returning(move |_, _| {
+                let inf = inference.clone();
+                Box::pin(async move { Ok(vec![inf]) })
+            });
+
+        let request = ListInferencesRequest {
+            output_source: InferenceOutputSource::Inference,
+            ..Default::default()
+        };
+
+        let result =
+            list_inferences_for_api_key(&config, &mock_clickhouse, request, "key-public-id")
+                .await
+                .unwrap();
+
+        assert_eq!(result.inferences.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_list_inferences_for_api_key_and_combines_caller_filters() {
+        let config = create_test_config();
+        let id = Uuid::now_v7();
+        let inference = create_test_inference_database(id);
+
+        let user_filter = InferenceFilter::Tag(TagFilter {
+            key: "my_tag".to_string(),
+            value: "my_value".to_string(),
+            comparison_operator: TagComparisonOperator::Equal,
+        });
+
+        let mut mock_clickhouse = MockInferenceQueries::new();
+        mock_clickhouse
+            .expect_list_inferences()
+            .withf(move |_, params| {
+                // The tenant scope filter must be ANDed with the caller's
+                // filters, never replace them.
+                let Some(InferenceFilter::And { children }) = params.filters else {
+                    panic!("Expected an AND filter, got {:?}", params.filters);
+                };
+                assert_eq!(children.len(), 2);
+                assert_tag_filter(&children[0], API_KEY_PUBLIC_ID_TAG, "key-public-id");
+                assert_tag_filter(&children[1], "my_tag", "my_value");
+                true
+            })
+            .times(1)
+            .returning(move |_, _| {
+                let inf = inference.clone();
+                Box::pin(async move { Ok(vec![inf]) })
+            });
+
+        let request = ListInferencesRequest {
+            output_source: InferenceOutputSource::Inference,
+            filters: Some(user_filter),
+            ..Default::default()
+        };
+
+        let result =
+            list_inferences_for_api_key(&config, &mock_clickhouse, request, "key-public-id")
+                .await
+                .unwrap();
+
+        assert_eq!(result.inferences.len(), 1);
     }
 }

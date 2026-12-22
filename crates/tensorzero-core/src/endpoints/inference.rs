@@ -81,6 +81,13 @@ use crate::endpoints::namespace::{
 use crate::endpoints::validate_tags;
 use crate::endpoints::workflow_evaluation_run::validate_inference_episode_id_and_apply_workflow_evaluation_run;
 
+/// Tag recorded on every inference written by an authenticated tenant API
+/// key. Inference rows carry no organization column, so this tag is the
+/// per-tenant ownership marker used to scope observability reads
+/// (adversarial review M1). Internal tags may not be set by callers
+/// (see [`validate_tags`]).
+pub const API_KEY_PUBLIC_ID_TAG: &str = "tensorzero::api_key_public_id";
+
 /// The expected payload is a JSON object with the following fields:
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -388,7 +395,7 @@ pub async fn inference(
     }
     if let Some(api_key_ext) = &api_key_ext {
         params.tags.insert(
-            "tensorzero::api_key_public_id".to_string(),
+            API_KEY_PUBLIC_ID_TAG.to_string(),
             api_key_ext.0.api_key.get_public_id().into(),
         );
     }

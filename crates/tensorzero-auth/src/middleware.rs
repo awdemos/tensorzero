@@ -119,6 +119,13 @@ pub struct AdminAuthMiddlewareStateInner {
 /// operator token via `Authorization: Bearer <token>`. When no admin token is
 /// configured, every request to a protected route is rejected with 403 —
 /// there is no open fallback (adversarial review F2 / ABUSE-003).
+///
+/// On *non*-protected (customer) routes the operator token is also recognized:
+/// a request presenting the valid operator token is marked [`AdminAuthorized`]
+/// and tenant API-key auth is skipped for it, so operators can bypass tenant
+/// scoping (adversarial review M1/M2) and run operator tooling against
+/// customer routes. A missing or invalid token on a customer route is not an
+/// error: the request simply falls through to tenant API-key auth.
 #[axum::debug_middleware]
 pub async fn admin_auth_middleware(
     State(state): State<AdminAuthMiddlewareState>,
@@ -130,23 +137,28 @@ pub async fn admin_auth_middleware(
         .extensions()
         .get::<MatchedPath>()
         .map(MatchedPath::as_str);
-    if !is_protected_route(
+    if is_protected_route(
         matched_path,
         state.base_path.as_deref(),
         state.protected_prefixes,
     ) {
-        return next.run(request).await;
+        return match authorize_admin_request(request.headers(), state.admin_token.as_ref()) {
+            Ok(()) => {
+                request.extensions_mut().insert(AdminAuthorized);
+                next.run(request).await
+            }
+            Err(message) => {
+                tracing::warn!("Rejected request to operator-only route: {message}");
+                (StatusCode::FORBIDDEN, Json(json!({ "error": message }))).into_response()
+            }
+        };
     }
-    match authorize_admin_request(request.headers(), state.admin_token.as_ref()) {
-        Ok(()) => {
-            request.extensions_mut().insert(AdminAuthorized);
-            next.run(request).await
-        }
-        Err(message) => {
-            tracing::warn!("Rejected request to operator-only route: {message}");
-            (StatusCode::FORBIDDEN, Json(json!({ "error": message }))).into_response()
-        }
+    // Customer route: recognize the operator token if presented (see the
+    // doc comment above). Never reject here — tenant auth owns these routes.
+    if authorize_admin_request(request.headers(), state.admin_token.as_ref()).is_ok() {
+        request.extensions_mut().insert(AdminAuthorized);
     }
+    next.run(request).await
 }
 
 /// Returns true when the matched route falls under one of the protected
@@ -169,6 +181,76 @@ fn is_protected_route(
                 .strip_prefix(&full_prefix)
                 .is_some_and(|rest| rest.starts_with('/'))
     })
+}
+
+/// Strips the router base-path prefix from `path`, at a full segment boundary.
+///
+/// Returns `None` when `path` does not start with `base` (e.g. base `/pre`
+/// must not strip `/prefix/health`), so callers can fail closed.
+fn strip_base_prefix<'a>(path: &'a str, base: &str) -> Option<&'a str> {
+    let base = base.trim_end_matches('/');
+    if base.is_empty() {
+        return Some(path);
+    }
+    let rest = path.strip_prefix(base)?;
+    if rest.is_empty() || rest.starts_with('/') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// Returns true when `matched_path` is in the unauthenticated-route skip list.
+///
+/// `MatchedPath` includes the nest `base_path` prefix, while the skip list is
+/// written relative to the base path, so the comparison must strip the prefix
+/// first (adversarial review M4): without this, any deployment with a
+/// non-empty `base_path` silently puts `/health` (and `/status`) behind
+/// authentication.
+fn is_unauthenticated_route(
+    matched_path: Option<&str>,
+    base_path: Option<&str>,
+    unauthenticated_routes: &[&'static str],
+) -> bool {
+    let Some(path) = matched_path else {
+        return false;
+    };
+    let route = match base_path {
+        Some(base) => strip_base_prefix(path, base).unwrap_or(path),
+        None => path,
+    };
+    unauthenticated_routes.contains(&route)
+}
+
+/// Whether a request's results must be restricted to the calling tenant.
+///
+/// Adversarial review M1/M2: observability and dataset routes are reachable
+/// by any authenticated tenant, so handlers must scope their results (or, for
+/// destructive operations, refuse) unless the caller is an operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestTenantScope {
+    /// No tenant scoping: the gateway runs without auth (single-tenant
+    /// mode) or the request presented the operator token.
+    Unrestricted,
+    /// The request presented a tenant API key; results must be restricted to
+    /// data written by this key.
+    Scoped { public_id: String },
+}
+
+/// Computes the tenant scope for a request from the auth middleware's
+/// extensions. `api_key_ext` is `Some` exactly when tenant API-key auth ran
+/// and succeeded; `admin_ext` is `Some` when the operator token was accepted
+/// (see [`admin_auth_middleware`]).
+pub fn request_tenant_scope(
+    api_key_ext: Option<&RequestApiKeyExtension>,
+    admin_ext: Option<&AdminAuthorized>,
+) -> RequestTenantScope {
+    match (api_key_ext, admin_ext) {
+        (_, Some(_)) | (None, None) => RequestTenantScope::Unrestricted,
+        (Some(api_key_ext), None) => RequestTenantScope::Scoped {
+            public_id: api_key_ext.api_key.get_public_id().to_string(),
+        },
+    }
 }
 
 /// Validates the operator token from the `Authorization: Bearer` header using
@@ -226,9 +308,11 @@ pub async fn tensorzero_auth_middleware(
         .extensions()
         .get::<MatchedPath>()
         .map(MatchedPath::as_str);
-    if let Some(route) = route
-        && state.unauthenticated_routes.contains(&route)
-    {
+    if is_unauthenticated_route(
+        route,
+        state.base_path.as_deref(),
+        state.unauthenticated_routes,
+    ) {
         return next.run(request).await;
     }
     // Requests that passed the operator admin gate (see `admin_auth_middleware`)
@@ -409,7 +493,7 @@ pub struct RequestApiKeyExtension {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, body::Body, http::Method, middleware, routing::get};
+    use axum::{Router, body::Body, http::Method, middleware, routing::get, routing::post};
     use futures::executor::block_on;
     use googletest::prelude::*;
     use http::{HeaderMap, HeaderValue};
@@ -503,6 +587,14 @@ mod tests {
 
     fn get_request(uri: &str, bearer: Option<&str>) -> Request<Body> {
         let mut builder = Request::builder().method(Method::GET).uri(uri);
+        if let Some(bearer) = bearer {
+            builder = builder.header(http::header::AUTHORIZATION, format!("Bearer {bearer}"));
+        }
+        builder.body(Body::empty()).unwrap()
+    }
+
+    fn post_request(uri: &str, bearer: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder().method(Method::POST).uri(uri);
         if let Some(bearer) = bearer {
             builder = builder.header(http::header::AUTHORIZATION, format!("Bearer {bearer}"));
         }
@@ -621,5 +713,196 @@ mod tests {
         assert_that!(constant_time_eq(b"token", b"Tok en"), eq(false));
         assert_that!(constant_time_eq(b"", b""), eq(true));
         assert_that!(constant_time_eq(b"short", b"longer"), eq(false));
+    }
+
+    // ---- Tenant auth middleware: unauthenticated-route skip (adversarial M4) ----
+
+    /// Mirrors the gateway's `UNAUTHENTICATED_ROUTES` list.
+    const GATEWAY_UNAUTHENTICATED_ROUTES: &[&str] =
+        &["/status", "/health", "/internal/autopilot/status"];
+
+    fn tenant_auth_state(base_path: Option<&str>) -> TensorzeroAuthMiddlewareState {
+        TensorzeroAuthMiddlewareState::new(TensorzeroAuthMiddlewareStateInner {
+            unauthenticated_routes: GATEWAY_UNAUTHENTICATED_ROUTES,
+            auth_cache: None,
+            pool: None,
+            error_json: false,
+            base_path: base_path.map(str::to_string),
+            auth_header: None,
+        })
+    }
+
+    /// Builds the app the way `gateway::router::build_axum_router` does:
+    /// routes (optionally nested under a base path), with the admin middleware
+    /// as the outer layer and tenant auth inside it.
+    fn auth_app(base_path: Option<&str>) -> Router {
+        let routes = Router::new()
+            .route("/health", get(ok_handler))
+            .route("/v1/inferences/list_inferences", post(ok_handler))
+            .layer(middleware::from_fn_with_state(
+                tenant_auth_state(base_path),
+                tensorzero_auth_middleware,
+            ))
+            .layer(middleware::from_fn_with_state(
+                admin_state(Some("operator-token"), base_path),
+                admin_auth_middleware,
+            ));
+        match base_path {
+            Some(base) => Router::new().nest(base, routes),
+            None => routes,
+        }
+    }
+
+    #[gtest]
+    fn health_is_unauthenticated_with_base_path() {
+        // Adversarial review M4: `MatchedPath` includes the nest base-path
+        // prefix, so the skip list must be compared after stripping it.
+        // Before the fix `/prefix/health` fell behind tenant auth (401).
+        let app = auth_app(Some("/prefix"));
+        let response = block_on(app.oneshot(get_request("/prefix/health", None))).unwrap();
+        assert_that!(response.status(), eq(StatusCode::OK));
+    }
+
+    #[gtest]
+    fn health_is_unauthenticated_without_base_path() {
+        let app = auth_app(None);
+        let response = block_on(app.oneshot(get_request("/health", None))).unwrap();
+        assert_that!(response.status(), eq(StatusCode::OK));
+    }
+
+    #[gtest]
+    fn inference_read_routes_require_auth_with_base_path() {
+        // Adversarial review M1: the inference-read routes are *not* in the
+        // skip list, so they must reject unauthenticated callers even when a
+        // base path is configured.
+        let app = auth_app(Some("/prefix"));
+        let response =
+            block_on(app.oneshot(post_request("/prefix/v1/inferences/list_inferences", None)))
+                .unwrap();
+        assert_that!(response.status(), eq(StatusCode::UNAUTHORIZED));
+    }
+
+    #[gtest]
+    fn operator_token_skips_tenant_auth_on_customer_routes() {
+        // The operator token is recognized on customer routes (marked
+        // `AdminAuthorized`), so the handler runs without a tenant key;
+        // tenant keys and missing credentials still go through tenant auth.
+        let app = auth_app(Some("/prefix"));
+        let response = block_on(app.clone().oneshot(post_request(
+            "/prefix/v1/inferences/list_inferences",
+            Some("operator-token"),
+        )))
+        .unwrap();
+        assert_that!(response.status(), eq(StatusCode::OK));
+        let response = block_on(app.clone().oneshot(post_request(
+            "/prefix/v1/inferences/list_inferences",
+            Some(TENANT_KEY),
+        )))
+        .unwrap();
+        assert_that!(response.status(), eq(StatusCode::UNAUTHORIZED));
+        let response =
+            block_on(app.oneshot(post_request("/prefix/v1/inferences/list_inferences", None)))
+                .unwrap();
+        assert_that!(response.status(), eq(StatusCode::UNAUTHORIZED));
+    }
+
+    #[gtest]
+    fn base_path_prefix_strip_is_segment_aware() {
+        // A base path must only be stripped at a full segment boundary, so a
+        // route under a similarly-named prefix never matches the skip list.
+        assert_that!(
+            matches!(
+                strip_base_prefix("/prefix/health", "/prefix"),
+                Some("/health")
+            ),
+            eq(true)
+        );
+        assert_that!(
+            matches!(
+                strip_base_prefix("/prefix/health", "/prefix/"),
+                Some("/health")
+            ),
+            eq(true)
+        );
+        assert_that!(strip_base_prefix("/prefix/health", "/pre").is_none(), eq(true));
+        assert_that!(strip_base_prefix("/health", "/prefix").is_none(), eq(true));
+        assert_that!(
+            is_unauthenticated_route(
+                Some("/prefixx/health"),
+                Some("/pre"),
+                GATEWAY_UNAUTHENTICATED_ROUTES
+            ),
+            eq(false)
+        );
+        assert_that!(
+            is_unauthenticated_route(
+                Some("/prefix/health"),
+                Some("/prefix"),
+                GATEWAY_UNAUTHENTICATED_ROUTES
+            ),
+            eq(true)
+        );
+        assert_that!(
+            is_unauthenticated_route(Some("/prefix/health"), None, GATEWAY_UNAUTHENTICATED_ROUTES),
+            eq(false)
+        );
+        assert_that!(
+            is_unauthenticated_route(None, Some("/prefix"), GATEWAY_UNAUTHENTICATED_ROUTES),
+            eq(false)
+        );
+    }
+
+    // ---- Tenant scope helper (adversarial M1/M2) ----
+
+    fn tenant_key_extension(public_id: &str) -> RequestApiKeyExtension {
+        RequestApiKeyExtension {
+            api_key: Arc::new(TensorZeroApiKey {
+                public_id: public_id.to_string(),
+                hashed_long_key: SecretString::from("hashed".to_string()),
+            }),
+            key_info: KeyInfo {
+                public_id: public_id.to_string(),
+                organization: "org".to_string(),
+                workspace: "ws".to_string(),
+                description: None,
+                created_at: chrono::Utc::now(),
+                disabled_at: None,
+                expires_at: None,
+            },
+        }
+    }
+
+    #[gtest]
+    fn request_tenant_scope_is_scoped_for_tenant_keys() {
+        let api_key_ext = tenant_key_extension("key-public-id");
+        let scope = request_tenant_scope(Some(&api_key_ext), None);
+        assert_that!(
+            matches!(
+                scope,
+                RequestTenantScope::Scoped { ref public_id } if public_id == "key-public-id"
+            ),
+            eq(true)
+        );
+    }
+
+    #[gtest]
+    fn request_tenant_scope_is_unrestricted_for_operator_and_no_auth() {
+        // Operator token: bypasses tenant scoping.
+        let api_key_ext = tenant_key_extension("key-public-id");
+        assert_that!(
+            matches!(
+                request_tenant_scope(Some(&api_key_ext), Some(&AdminAuthorized)),
+                RequestTenantScope::Unrestricted
+            ),
+            eq(true)
+        );
+        // Auth disabled (no middleware ran): single-tenant mode, unscoped.
+        assert_that!(
+            matches!(
+                request_tenant_scope(None, None),
+                RequestTenantScope::Unrestricted
+            ),
+            eq(true)
+        );
     }
 }

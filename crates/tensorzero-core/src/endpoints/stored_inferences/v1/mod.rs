@@ -1,4 +1,6 @@
-mod get_inferences;
+// `pub(crate)` so sibling modules can reach crate-internal helpers
+// (e.g. `tenant_scope_filter`); the public API stays the `pub use` list below.
+pub(crate) mod get_inferences;
 
 pub mod types;
 

@@ -37,6 +37,7 @@ use tensorzero_core::observability;
 use tensorzero_core::utils::gateway;
 
 mod cli;
+mod dataset_auth;
 mod rate_limit;
 mod router;
 mod routes;
