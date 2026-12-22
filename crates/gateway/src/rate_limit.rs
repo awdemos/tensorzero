@@ -35,6 +35,10 @@ pub const RATE_LIMIT_RPM_ENV: &str = "TENSORZERO_GATEWAY_RATE_LIMIT_RPM";
 /// Default per-key limit when [`RATE_LIMIT_RPM_ENV`] is unset.
 pub const DEFAULT_RATE_LIMIT_RPM: u64 = 60;
 
+/// Upper bound on per-key bucket entries before idle-bucket eviction kicks in
+/// (R6): revoked or churned keys must not pin memory forever.
+const BUCKET_MAP_MAX: usize = 4096;
+
 /// Parses the per-key rate limit from the environment variable value.
 ///
 /// `None` (unset) or empty yields [`DEFAULT_RATE_LIMIT_RPM`]. Unparseable or
@@ -97,6 +101,13 @@ impl PerKeyRateLimiter {
         let now = Instant::now();
         let max_tokens = self.requests_per_minute as f64;
         let refill_rate_per_second = max_tokens / 60.0;
+        // Revoked or churned keys must not pin buckets forever: when the map
+        // grows past the cap, drop buckets idle for 10 minutes. A returning
+        // key simply starts a fresh (full) bucket — same effect as a restart.
+        if buckets.len() > BUCKET_MAP_MAX {
+            let idle = std::time::Duration::from_secs(600);
+            buckets.retain(|_, b| now.saturating_duration_since(b.last_refill) < idle);
+        }
         let bucket = buckets
             .entry(key_public_id.to_owned())
             .or_insert(TokenBucket {
