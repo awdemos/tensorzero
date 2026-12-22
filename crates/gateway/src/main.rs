@@ -245,6 +245,9 @@ fn print_key(key: &secrecy::SecretString) {
 
 async fn handle_create_api_key(
     expiration: Option<DateTime<Utc>>,
+    organization: Option<String>,
+    workspace: Option<String>,
+    description: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Read the Postgres URL from the environment
     let postgres_url = std::env::var("TENSORZERO_POSTGRES_URL")
@@ -258,14 +261,27 @@ async fn handle_create_api_key(
         return Err("Expiration datetime needs to be in the future".into());
     }
 
+    // Tenant dimensions default to the shared "default" org/workspace when not
+    // given; per-customer provisioning passes a distinct organization so each
+    // tenant's keys, usage, and observability stay separate.
+    let organization = match organization {
+        Some(org) if !org.trim().is_empty() => org,
+        Some(_) => return Err("--key-organization must not be empty".into()),
+        None => DEFAULT_ORGANIZATION.to_string(),
+    };
+    let workspace = match workspace {
+        Some(ws) if !ws.trim().is_empty() => ws,
+        Some(_) => return Err("--key-workspace must not be empty".into()),
+        None => DEFAULT_WORKSPACE.to_string(),
+    };
+
     // Create connection pool (alpha version for tensorzero-auth)
     let pool = sqlx::PgPool::connect(&postgres_url).await?;
 
-    // Create the key with default organization and workspace
     let key = tensorzero_auth::postgres::create_key(
-        DEFAULT_ORGANIZATION,
-        DEFAULT_WORKSPACE,
-        None,
+        &organization,
+        &workspace,
+        description.as_deref(),
         expiration,
         &pool,
     )
@@ -275,9 +291,13 @@ async fn handle_create_api_key(
     print_key(&key);
 
     if let Some(expiration) = expiration {
-        tracing::debug!("Created API key with expiration: {expiration}");
+        tracing::debug!(
+            "Created API key in organization {organization} workspace {workspace} with expiration: {expiration}"
+        );
     } else {
-        tracing::debug!("Created API key with no expiration");
+        tracing::debug!(
+            "Created API key in organization {organization} workspace {workspace} with no expiration"
+        );
     }
 
     Ok(())
@@ -393,9 +413,14 @@ async fn run() -> Result<(), ExitCode> {
     .log_err_pretty("Failed to set up logs")?;
 
     if args.early_exit_commands.create_api_key {
-        handle_create_api_key(args.early_exit_command_arguments.expiration)
-            .await
-            .log_err_pretty("Failed to create API key")?;
+        handle_create_api_key(
+            args.early_exit_command_arguments.expiration,
+            args.early_exit_command_arguments.key_organization,
+            args.early_exit_command_arguments.key_workspace,
+            args.early_exit_command_arguments.key_description,
+        )
+        .await
+        .log_err_pretty("Failed to create API key")?;
         return Ok(());
     }
 

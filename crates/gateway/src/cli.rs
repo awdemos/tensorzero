@@ -73,12 +73,66 @@ pub struct EarlyExitCommandArguments {
     /// be set.
     #[arg(long, requires = "create_api_key", value_name = "DATETIME")]
     pub expiration: Option<DateTime<Utc>>,
+
+    /// Organization (tenant) the created API key belongs to. Each customer gets
+    /// their own organization so usage, limits, and observability stay distinct.
+    /// Requires --create-api-key to also be set.
+    #[arg(long, requires = "create_api_key", value_name = "NAME")]
+    pub key_organization: Option<String>,
+
+    /// Workspace within the organization the created API key belongs to.
+    /// Requires --create-api-key to also be set.
+    #[arg(long, requires = "create_api_key", value_name = "NAME")]
+    pub key_workspace: Option<String>,
+
+    /// Human-readable description for the created API key (e.g. customer name).
+    /// Requires --create-api-key to also be set.
+    #[arg(long, requires = "create_api_key", value_name = "TEXT")]
+    pub key_description: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use googletest::prelude::*;
+
+    #[gtest]
+    fn test_create_api_key_tenant_flags_parse() {
+        let args = GatewayArgs::try_parse_from([
+            "gateway",
+            "--create-api-key",
+            "--key-organization",
+            "acme-corp",
+            "--key-workspace",
+            "production",
+            "--key-description",
+            "Acme Corp — launched 2026-12-21",
+        ])
+        .expect("tenant flags should parse with --create-api-key");
+
+        expect_that!(args.early_exit_commands.create_api_key, eq(true));
+        expect_that!(
+            args.early_exit_command_arguments.key_organization,
+            some(eq(&"acme-corp".to_string()))
+        );
+        expect_that!(
+            args.early_exit_command_arguments.key_workspace,
+            some(eq(&"production".to_string()))
+        );
+    }
+
+    #[gtest]
+    fn test_tenant_flags_require_create_api_key() {
+        // A forgotten --create-api-key must fail loudly at parse time rather
+        // than silently minting a key into the default organization.
+        let error = GatewayArgs::try_parse_from(["gateway", "--key-organization", "acme-corp"])
+            .expect_err("--key-organization without --create-api-key should fail");
+        expect_that!(error.to_string().contains("create-api-key"), eq(true));
+
+        let error2 = GatewayArgs::try_parse_from(["gateway", "--key-workspace", "prod"])
+            .expect_err("--key-workspace without --create-api-key should fail");
+        expect_that!(error2.to_string().contains("create-api-key"), eq(true));
+    }
 
     #[gtest]
     fn test_migrate_config_accepts_a_glob_argument() {
