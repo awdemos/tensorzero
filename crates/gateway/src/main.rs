@@ -965,6 +965,17 @@ pub async fn shutdown_signal() {
 async fn spawn_autopilot_worker_if_configured(
     gateway_handle: &gateway::GatewayHandle,
 ) -> Result<Option<AutopilotWorkerHandle>, ExitCode> {
+    // Regicide fork: with TENSORZERO_SKIP_DURABLE_MIGRATIONS=1 the durable
+    // schema does not exist; the autopilot/durable worker would log a claim
+    // failure every poll interval. The autopilot extras are operator-only
+    // and unavailable in that mode.
+    if std::env::var("TENSORZERO_SKIP_DURABLE_MIGRATIONS").as_deref() == Ok("1") {
+        tracing::warn!(
+            "TENSORZERO_SKIP_DURABLE_MIGRATIONS=1: autopilot/durable worker not started"
+        );
+        return Ok(None);
+    }
+
     // Only start if Postgres is enabled (needed for durable task queue)
     let pool = match gateway_handle.app_state.postgres_connection_info() {
         PostgresConnectionInfo::Enabled { pool, .. } => pool.clone(),
