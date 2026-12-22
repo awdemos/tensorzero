@@ -65,6 +65,7 @@ pub fn build_non_otel_enabled_routes(
         .merge(build_optimization_routes())
         .merge(build_gepa_routes())
         .merge(build_evaluations_routes())
+        .merge(crate::routes::decision::build_decision_routes())
         .merge(build_meta_observability_routes(metrics_handle))
 }
 
