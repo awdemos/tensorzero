@@ -21,6 +21,7 @@ use tensorzero_core::utils::gateway::SwappableAppStateData;
 )]
 pub fn build_internal_non_otel_enabled_routes() -> Router<SwappableAppStateData> {
     let router = Router::new()
+        .merge(super::admin_keys::build_admin_key_routes())
         .route(
             "/internal/functions/{function_name}/variant_sampling_probabilities",
             get(endpoints::variant_probabilities::get_variant_sampling_probabilities_by_function_handler),

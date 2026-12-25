@@ -1,6 +1,7 @@
 //! Route definitions and endpoint mappings for the TensorZero Gateway API.
 
 mod action;
+mod admin_keys;
 pub mod decision;
 pub mod evaluations;
 mod external;
