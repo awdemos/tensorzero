@@ -185,6 +185,31 @@ pub async fn disable_key(
     Ok(now)
 }
 
+pub const DISABLE_KEY_IDEMPOTENT_SQL: &str = "\
+    UPDATE tensorzero_auth_api_key \
+    SET disabled_at = COALESCE(disabled_at, $1), \
+        updated_at = CASE WHEN disabled_at IS NULL THEN $1 ELSE updated_at END \
+    WHERE public_id = $2 \
+    RETURNING disabled_at";
+
+/// Disables an API key by `public_id` without overwriting an earlier
+/// `disabled_at` timestamp. Returns `None` when no row matches `public_id`.
+///
+/// Uses runtime `sqlx::query_scalar` instead of `query!` so this additive query
+/// compiles without regenerating `.sqlx` metadata against a live Postgres.
+pub async fn disable_key_idempotent(
+    public_id: &str,
+    pool: &PgPool,
+) -> Result<Option<DateTime<Utc>>, TensorZeroAuthError> {
+    let now = Utc::now().round_subsecs(6);
+    let disabled_at: Option<DateTime<Utc>> = sqlx::query_scalar(DISABLE_KEY_IDEMPOTENT_SQL)
+        .bind(now)
+        .bind(public_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(disabled_at)
+}
+
 /// Updates the description for the API key with the given public_id
 pub async fn update_key_description(
     public_id: &str,
@@ -252,4 +277,26 @@ pub async fn list_key_info(
     .fetch_all(pool)
     .await?;
     Ok(keys)
+}
+
+#[cfg(test)]
+mod disable_idempotent_tests {
+    use super::DISABLE_KEY_IDEMPOTENT_SQL;
+    use googletest::prelude::*;
+
+    #[gtest]
+    fn idempotent_sql_preserves_existing_disabled_at_and_filters_public_id() {
+        expect_that!(
+            DISABLE_KEY_IDEMPOTENT_SQL.contains("COALESCE(disabled_at, $1)"),
+            eq(true)
+        );
+        expect_that!(
+            DISABLE_KEY_IDEMPOTENT_SQL.contains("WHERE public_id = $2"),
+            eq(true)
+        );
+        expect_that!(
+            DISABLE_KEY_IDEMPOTENT_SQL.contains("RETURNING disabled_at"),
+            eq(true)
+        );
+    }
 }
