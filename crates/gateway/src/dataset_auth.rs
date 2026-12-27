@@ -60,6 +60,9 @@ impl OperatorGate {
     pub const METRICS: Self = Self {
         forbidden_message: "The metrics surface is operator-only; tenant keys are rejected",
     };
+    pub const STATUS: Self = Self {
+        forbidden_message: "The status surface is operator-only; tenant keys are rejected",
+    };
 }
 
 /// Gates the entire dataset surface to the operator token.

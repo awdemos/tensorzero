@@ -18,8 +18,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 #[expect(
     clippy::disallowed_types,
     reason = "router builders are parameterized on SwappableAppStateData by axum's type system"
@@ -85,6 +86,47 @@ fn apply_decision_upstream_auth(
     }
 }
 
+/// Default per-key request budget for `/v1/decision` (requests per minute).
+/// Bounds any single tenant key's spend against the operator-held decision
+/// upstream account. Override via `DECISION_MAX_RPM` (`0` disables).
+pub const DEFAULT_DECISION_MAX_RPM: usize = 60;
+
+const DECISION_RPM_WINDOW: Duration = Duration::from_secs(60);
+const MAX_LIMITER_KEYS: usize = 10_000;
+
+fn decision_max_rpm() -> usize {
+    std::env::var("DECISION_MAX_RPM")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_DECISION_MAX_RPM)
+}
+
+fn decision_rate_allow(
+    windows: &mut HashMap<String, Vec<Instant>>,
+    key: &str,
+    limit: usize,
+    now: Instant,
+) -> bool {
+    if windows.len() >= MAX_LIMITER_KEYS && !windows.contains_key(key) {
+        windows.retain(|_, ts| {
+            ts.retain(|t| now.saturating_duration_since(*t) < DECISION_RPM_WINDOW);
+            !ts.is_empty()
+        });
+    }
+    let entry = windows.entry(key.to_string()).or_default();
+    entry.retain(|t| now.saturating_duration_since(*t) < DECISION_RPM_WINDOW);
+    if entry.len() >= limit {
+        return false;
+    }
+    entry.push(now);
+    true
+}
+
+fn decision_limiter() -> &'static Mutex<HashMap<String, Vec<Instant>>> {
+    static LIMITER: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
+    LIMITER.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Full upstream URL for a decision request. Pure; host-tested.
 pub fn decision_url(base: &str) -> String {
     format!("{}/v1/systemone", base.trim_end_matches('/'))
@@ -101,6 +143,33 @@ pub async fn decision_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let limit = decision_max_rpm();
+    if limit > 0 {
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.trim().is_empty());
+        let Some(auth_key) = auth else {
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({"error": "authorization header required"})),
+            )
+                .into_response();
+        };
+        let now = Instant::now();
+        let allowed = match decision_limiter().lock() {
+            Ok(mut guard) => decision_rate_allow(&mut guard, auth_key, limit, now),
+            Err(poisoned) => decision_rate_allow(&mut poisoned.into_inner(), auth_key, limit, now),
+        };
+        if !allowed {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "60")],
+                axum::Json(serde_json::json!({"error": "decision rate limit exceeded"})),
+            )
+                .into_response();
+        }
+    }
     let url = decision_url(&decision_upstream());
     let req = apply_decision_upstream_auth(
         decision_http_client().post(&url).body(body.to_vec()),
@@ -157,6 +226,17 @@ pub fn build_decision_routes() -> Router<SwappableAppStateData> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_key_decision_window_enforces_limit_and_prunes_expiry() {
+        let base = Instant::now();
+        let mut map = HashMap::new();
+        assert!(decision_rate_allow(&mut map, "k1", 2, base));
+        assert!(decision_rate_allow(&mut map, "k1", 2, base + Duration::from_secs(10)));
+        assert!(!decision_rate_allow(&mut map, "k1", 2, base + Duration::from_secs(20)));
+        assert!(decision_rate_allow(&mut map, "k2", 2, base + Duration::from_secs(20)));
+        assert!(decision_rate_allow(&mut map, "k1", 2, base + Duration::from_secs(61)));
+    }
     use axum::{
         body::Body,
         http::{Method, Request},

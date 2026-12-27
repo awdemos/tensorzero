@@ -202,9 +202,9 @@ fn build_evaluations_routes() -> Router<SwappableAppStateData> {
 ///
 /// IMPORTANT: Add internal routes to `internal.rs` instead.
 ///
-/// `/status` and `/health` stay public; `/metrics` is operator-only
-/// (wave-4 finding 2): it exposes gateway-wide counters that would leak
-/// cross-tenant traffic volume to any tenant key.
+/// `/health` stays public; `/status` and `/metrics` are operator-only so
+/// version/config-hash fingerprints and cross-tenant volume counters do not
+/// leak unauthenticated.
 fn build_meta_observability_routes(
     metrics_handle: PrometheusHandle,
 ) -> Router<SwappableAppStateData> {
@@ -220,6 +220,13 @@ fn build_meta_observability_routes(
                     operator_gate_middleware,
                 )),
         )
-        .route("/status", get(endpoints::status::status_handler))
+        .merge(
+            Router::new()
+                .route("/status", get(endpoints::status::status_handler))
+                .layer(middleware::from_fn_with_state(
+                    OperatorGate::STATUS,
+                    operator_gate_middleware,
+                )),
+        )
         .route("/health", get(endpoints::status::health_handler))
 }
