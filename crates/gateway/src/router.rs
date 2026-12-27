@@ -153,7 +153,9 @@ pub async fn build_axum_router(
 /// We apply authentication to all routes *except* these ones, to make it difficult
 /// to accidentally skip running authentication on a route, especially if we later refactor
 /// how we build up our router.
-const UNAUTHENTICATED_ROUTES: &[&str] = &["/status", "/health", "/internal/autopilot/status"];
+// `/status` is omitted: tenant auth runs on it, and the route-level operator
+/// gate rejects tenant keys so only the operator token reaches `/status`.
+const UNAUTHENTICATED_ROUTES: &[&str] = &["/health", "/internal/autopilot/status"];
 
 /// Environment variable holding the operator token required by the routes in
 /// [`ADMIN_PROTECTED_PREFIXES`]. Tenant API keys are never accepted there.

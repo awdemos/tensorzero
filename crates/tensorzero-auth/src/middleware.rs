@@ -718,8 +718,7 @@ mod tests {
     // ---- Tenant auth middleware: unauthenticated-route skip (adversarial M4) ----
 
     /// Mirrors the gateway's `UNAUTHENTICATED_ROUTES` list.
-    const GATEWAY_UNAUTHENTICATED_ROUTES: &[&str] =
-        &["/status", "/health", "/internal/autopilot/status"];
+    const GATEWAY_UNAUTHENTICATED_ROUTES: &[&str] = &["/health", "/internal/autopilot/status"];
 
     fn tenant_auth_state(base_path: Option<&str>) -> TensorzeroAuthMiddlewareState {
         TensorzeroAuthMiddlewareState::new(TensorzeroAuthMiddlewareStateInner {
@@ -824,7 +823,10 @@ mod tests {
             ),
             eq(true)
         );
-        assert_that!(strip_base_prefix("/prefix/health", "/pre").is_none(), eq(true));
+        assert_that!(
+            strip_base_prefix("/prefix/health", "/pre").is_none(),
+            eq(true)
+        );
         assert_that!(strip_base_prefix("/health", "/prefix").is_none(), eq(true));
         assert_that!(
             is_unauthenticated_route(
