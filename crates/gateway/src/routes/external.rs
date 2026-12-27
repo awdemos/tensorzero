@@ -18,7 +18,7 @@ use tensorzero_core::endpoints::openai_compatible::build_openai_compatible_route
 use tensorzero_core::observability::OtelEnabledRoutes;
 use tensorzero_core::{endpoints, utils::gateway::SwappableAppStateData};
 
-use crate::dataset_auth::dataset_auth_middleware;
+use crate::dataset_auth::{OperatorGate, dataset_auth_middleware, operator_gate_middleware};
 
 /// Defines routes that should have top-level OpenTelemetry HTTP spans created
 /// All of these routes will have a span named `METHOD <ROUTE>` (e.g. `POST /batch_inference/{batch_id}`)
@@ -135,6 +135,10 @@ fn build_datasets_routes() -> Router<SwappableAppStateData> {
 /// This function builds the public routes for optimization.
 ///
 /// IMPORTANT: Add internal routes to `internal.rs` instead.
+///
+/// Operator-only (wave-4 finding 2): optimization launches arbitrary LLM
+/// calls with operator-supplied configurations, so tenant API keys are
+/// rejected by the same gate that protects datasets.
 fn build_optimization_routes() -> Router<SwappableAppStateData> {
     Router::new()
         .route(
@@ -145,11 +149,17 @@ fn build_optimization_routes() -> Router<SwappableAppStateData> {
             "/experimental_optimization/{job_handle}",
             get(tensorzero_optimizers::endpoints::poll_optimization_handler),
         )
+        .layer(middleware::from_fn_with_state(
+            OperatorGate::OPTIMIZATION,
+            operator_gate_middleware,
+        ))
 }
 
 /// This function builds the public routes for GEPA optimization.
 ///
 /// IMPORTANT: Add internal routes to `internal.rs` instead.
+///
+/// Operator-only, same gate as [`build_optimization_routes`].
 fn build_gepa_routes() -> Router<SwappableAppStateData> {
     Router::new()
         .route(
@@ -160,11 +170,17 @@ fn build_gepa_routes() -> Router<SwappableAppStateData> {
             "/v1/optimization/gepa/{task_id}",
             get(tensorzero_optimizers::endpoints::gepa_get_handler),
         )
+        .layer(middleware::from_fn_with_state(
+            OperatorGate::OPTIMIZATION,
+            operator_gate_middleware,
+        ))
 }
 
 /// This function builds the public routes for evaluations.
 ///
 /// IMPORTANT: Add internal routes to `internal.rs` instead.
+///
+/// Operator-only (wave-4 finding 2): same gate as the optimization routes.
 fn build_evaluations_routes() -> Router<SwappableAppStateData> {
     Router::new()
         // Workflow evaluation endpoints (new)
@@ -176,18 +192,33 @@ fn build_evaluations_routes() -> Router<SwappableAppStateData> {
             "/workflow_evaluation_run/{run_id}/episode",
             post(endpoints::workflow_evaluation_run::workflow_evaluation_run_episode_handler),
         )
+        .layer(middleware::from_fn_with_state(
+            OperatorGate::EVALUATIONS,
+            operator_gate_middleware,
+        ))
 }
 
 /// This function builds the public routes for meta-observability (e.g. gateway health).
 ///
 /// IMPORTANT: Add internal routes to `internal.rs` instead.
+///
+/// `/status` and `/health` stay public; `/metrics` is operator-only
+/// (wave-4 finding 2): it exposes gateway-wide counters that would leak
+/// cross-tenant traffic volume to any tenant key.
 fn build_meta_observability_routes(
     metrics_handle: PrometheusHandle,
 ) -> Router<SwappableAppStateData> {
     Router::new()
-        .route(
-            "/metrics",
-            get(move || std::future::ready(metrics_handle.render())),
+        .merge(
+            Router::new()
+                .route(
+                    "/metrics",
+                    get(move || std::future::ready(metrics_handle.render())),
+                )
+                .layer(middleware::from_fn_with_state(
+                    OperatorGate::METRICS,
+                    operator_gate_middleware,
+                )),
         )
         .route("/status", get(endpoints::status::status_handler))
         .route("/health", get(endpoints::status::health_handler))

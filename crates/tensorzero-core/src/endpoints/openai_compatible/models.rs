@@ -9,6 +9,10 @@ use axum::{Json, extract::State};
 
 use std::sync::Arc;
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "gateway swappable app state type in handler signature"
+)]
 use crate::utils::gateway::SwappableAppStateData;
 
 /// Handler for `GET /openai/v1/models`. Purely derived from config; no I/O.

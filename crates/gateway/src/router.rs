@@ -103,29 +103,27 @@ pub async fn build_axum_router(
             state,
             tensorzero_auth::middleware::tensorzero_auth_middleware,
         ));
-
-        // Operator gate for `/internal` routes (adversarial review F2). This
-        // layer is applied *after* the tenant auth layer, so it runs *before*
-        // it: the operator token is never validated as a tenant API key, and
-        // tenant API keys get a 403 on `/internal` before any admin handler
-        // (or the tenant-key database lookup) runs. Fails closed when
-        // `TENSORZERO_ADMIN_TOKEN` is unset: `/internal` is then disabled
-        // entirely, with no open fallback.
-        let admin_token = read_admin_token();
-        if admin_token.is_none() {
-            tracing::warn!(
-                "`{ADMIN_TOKEN_ENV}` is not set: all /internal routes are disabled (403)."
-            );
-        }
-        router = router.layer(middleware::from_fn_with_state(
-            AdminAuthMiddlewareState::new(AdminAuthMiddlewareStateInner {
-                admin_token,
-                base_path: (!base_path.is_empty()).then(|| base_path.to_string()),
-                protected_prefixes: ADMIN_PROTECTED_PREFIXES,
-            }),
-            tensorzero_auth::middleware::admin_auth_middleware,
-        ));
     }
+
+    // Operator gate for `/internal` and `/mcp` routes (adversarial review
+    // F2). This layer is applied *after* the tenant auth layer, so it runs
+    // *before* it: the operator token is never validated as a tenant API
+    // key, and tenant API keys get a 403 on `/internal` before any admin
+    // handler (or the tenant-key database lookup) runs. Fails closed when
+    // `TENSORZERO_ADMIN_TOKEN` is unset: `/internal` is then disabled
+    // entirely, with no open fallback.
+    //
+    // The gate is installed unconditionally, *outside* the
+    // `config.gateway.auth.enabled` branch: disabling tenant auth must never
+    // expose the operator-only routes (config hazard, wave-4 finding 1).
+    // With `auth.enabled = false` the tenant auth layer is absent, so
+    // operator routes still require the operator token (403 without it) and
+    // never fall through to tenant auth.
+    let admin_token = read_admin_token();
+    if admin_token.is_none() {
+        tracing::warn!("`{ADMIN_TOKEN_ENV}` is not set: all /internal routes are disabled (403).");
+    }
+    let router = with_operator_gate(router, base_path, admin_token);
 
     let in_flight_requests_data =
         tensorzero_core::observability::request_logging::InFlightRequestsData::new();
@@ -178,6 +176,29 @@ fn read_admin_token() -> Option<SecretString> {
         .ok()
         .map(SecretString::from)
         .filter(|token| !token.expose_secret().trim().is_empty())
+}
+
+/// Installs the operator gate (`admin_auth_middleware`) on the router.
+///
+/// Extracted from [`build_axum_router`] so it can be unit-tested directly:
+/// the gate is applied unconditionally, independent of
+/// `config.gateway.auth.enabled`.
+fn with_operator_gate<S>(
+    router: Router<S>,
+    base_path: &str,
+    admin_token: Option<SecretString>,
+) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    router.layer(middleware::from_fn_with_state(
+        AdminAuthMiddlewareState::new(AdminAuthMiddlewareStateInner {
+            admin_token,
+            base_path: (!base_path.is_empty()).then(|| base_path.to_string()),
+            protected_prefixes: ADMIN_PROTECTED_PREFIXES,
+        }),
+        tensorzero_auth::middleware::admin_auth_middleware,
+    ))
 }
 
 /// This middleware spawns all non-'safe' (e.g. non GET/HEAD/OPTIONS) requests on a new tokio task,
@@ -275,4 +296,95 @@ async fn add_version_header(request: Request, next: Next) -> Response {
         .headers_mut()
         .insert("x-tensorzero-gateway-version", version);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, routing::post};
+    use futures::executor::block_on;
+    use googletest::prelude::*;
+    use http::StatusCode;
+    use tower::ServiceExt;
+
+    /// A syntactically valid tenant API key; it must be rejected on
+    /// operator routes exactly like any other non-operator credential.
+    const TENANT_KEY: &str = "sk-t0-abcd1234efgh-llllllllllllllllllllllllllllllllllllllllllll";
+
+    async fn ok_handler() -> StatusCode {
+        StatusCode::OK
+    }
+
+    fn gated_app(admin_token: Option<&str>) -> Router {
+        with_operator_gate(
+            Router::new()
+                .route("/internal/api_keys", post(ok_handler))
+                .route(
+                    "/openai/v1/chat/completions",
+                    axum::routing::get(ok_handler),
+                ),
+            "",
+            admin_token.map(|token| SecretString::from(token.to_string())),
+        )
+    }
+
+    fn request(method: http::Method, uri: &str, bearer: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(bearer) = bearer {
+            builder = builder.header(http::header::AUTHORIZATION, format!("Bearer {bearer}"));
+        }
+        builder.body(Body::empty()).unwrap()
+    }
+
+    #[gtest]
+    fn operator_gate_is_installed_and_enforced() {
+        // `build_axum_router` installs this gate unconditionally, so it
+        // behaves identically whether or not `config.gateway.auth.enabled`
+        // is true (wave-4 finding 1). The tenant auth layer is a separate
+        // layer; with it absent, an unauthenticated POST to an operator
+        // route must still be rejected by the gate with 403.
+        let app = gated_app(Some("operator-secret"));
+        for bearer in [None, Some("not-the-token"), Some(TENANT_KEY)] {
+            let response = block_on(app.clone().oneshot(request(
+                http::Method::POST,
+                "/internal/api_keys",
+                bearer,
+            )))
+            .unwrap();
+            assert_that!(response.status(), eq(StatusCode::FORBIDDEN));
+        }
+        // The operator token is accepted on the operator route.
+        let response = block_on(app.clone().oneshot(request(
+            http::Method::POST,
+            "/internal/api_keys",
+            Some("operator-secret"),
+        )))
+        .unwrap();
+        assert_that!(response.status(), eq(StatusCode::OK));
+        // Customer routes are not gated: unauthenticated requests fall
+        // through (tenant auth, when enabled, owns them).
+        let response = block_on(app.oneshot(request(
+            http::Method::GET,
+            "/openai/v1/chat/completions",
+            None,
+        )))
+        .unwrap();
+        assert_that!(response.status(), eq(StatusCode::OK));
+    }
+
+    #[gtest]
+    fn operator_gate_fails_closed_without_admin_token() {
+        // No operator token configured: every operator route is closed
+        // (403), including requests presenting a tenant API key.
+        let app = gated_app(None);
+        for bearer in [None, Some(TENANT_KEY)] {
+            let response = block_on(app.clone().oneshot(request(
+                http::Method::POST,
+                "/internal/api_keys",
+                bearer,
+            )))
+            .unwrap();
+            assert_that!(response.status(), eq(StatusCode::FORBIDDEN));
+        }
+    }
 }
