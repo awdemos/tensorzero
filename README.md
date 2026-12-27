@@ -23,24 +23,13 @@ TensorZero is used by companies ranging from frontier AI startups to the Fortune
 <br>
 
 <p align="center">
-  <b><a href="https://www.tensorzero.com/" target="_blank">Website</a></b>
+  <b><a href="https://github.com/awdemos/tensorzero">GitHub Repository</a></b>
   ·
-  <b><a href="https://www.tensorzero.com/docs" target="_blank">Docs</a></b>
+  <b><a href="https://github.com/awdemos/tensorzero/packages">Container Images</a></b>
   ·
-  <b><a href="https://www.x.com/tensorzero" target="_blank">Twitter</a></b>
+  <b><a href="https://github.com/awdemos/tensorzero/issues">Issues &amp; Roadmap</a></b>
   ·
-  <b><a href="https://www.tensorzero.com/slack" target="_blank">Slack</a></b>
-  ·
-  <b><a href="https://www.tensorzero.com/discord" target="_blank">Discord</a></b>
-  <br>
-  <br>
-  <b><a href="https://www.tensorzero.com/docs/quickstart" target="_blank">Quick Start (5min)</a></b>
-  ·
-  <b><a href="https://www.tensorzero.com/docs/deployment/tensorzero-gateway" target="_blank">Deployment Guide</a></b>
-  ·
-  <b><a href="https://www.tensorzero.com/docs/gateway/api-reference" target="_blank">API Reference</a></b>
-  ·
-  <b><a href="https://www.tensorzero.com/docs/gateway/configuration-reference" target="_blank">Configuration Reference</a></b>
+  <b><a href="https://github.com/tensorzero/tensorzero">Archived Upstream (TensorZero)</a></b>
 </p>
 
 ## Demo
